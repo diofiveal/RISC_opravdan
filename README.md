@@ -4,6 +4,8 @@ Research and development of the branch predictor for a modified Syntacore SCR1 R
 
 **Status: experimental integration baseline, not a certified release.**
 
+**[Техническая спецификация BPU на русском языке](upgrades/02_branch_prediction/SPECIFICATION.md)**
+
 ## Baseline and scope
 
 The working branch `branch-predictor` starts from the exact source tree of [integration-early-bpu-l1](https://github.com/diofiveal/RISC_opravdan/tree/integration-early-bpu-l1) at commit [67bf7c0](https://github.com/diofiveal/RISC_opravdan/commit/67bf7c01696382019b5c7ea6566baaf6cf93c510). Both original histories are retained.
