@@ -520,21 +520,12 @@ assign q_wr_full   = (q_wr_size == SCR1_IFU_QUEUE_WR_FULL);
 // Write/read pointer registers
 //------------------------------------------------------------------------------
 
-assign q_flush_req = exu2ifu_pc_new_req_i | pipe2ifu_stop_fetch_i
-`ifdef SCR1_BPU_EN
-// OPTIMIZATION (2-stage only): when BPU steers on a bypassed instruction
-// (queue was empty), flush the queue to prevent wrong-path data from being
-// written behind the bypassed branch. The bypass has already delivered the
-// branch to IDU, so dropping the queue write here is lossless.
-// 4-stage MUST NOT flush here: there is no bypass, the branch itself is
-// delivered through the queue  a flush would discard the branch (v21 fix).
-`ifdef SCR1_NO_DEC_STAGE
-
-`else // SCR1_NO_DEC_STAGE
-                     | (bpu_steer & q_is_empty)
-`endif // SCR1_NO_DEC_STAGE
-`endif // SCR1_BPU_EN
-                     ;
+// Preserve the response containing the predicted branch in the instruction
+// queue. In MAX (DEC stage present), there is no direct IDU bypass.
+// Wrong-path halfword suppression is handled separately by q_wr_size.
+// Only architectural redirects and stop-fetch requests flush the queue.
+// Leave the existing no-DEC-stage behavior unchanged.
+assign q_flush_req = exu2ifu_pc_new_req_i | pipe2ifu_stop_fetch_i;
 
 // Queue write pointer register
 assign q_wptr_upd  = q_flush_req | ~q_wr_none;
