@@ -1,4 +1,4 @@
-/// Copyright by Syntacore LLC © 2016-2021. See LICENSE for details
+/// Copyright by Syntacore LLC � 2016-2021. See LICENSE for details
 /// @file       <scr1_pipe_top.sv>
 /// @brief      SCR1 pipeline top
 ///
@@ -99,6 +99,7 @@ module scr1_pipe_top (
 
     // Fuse
     input   logic [`SCR1_XLEN-1:0]                      soc2pipe_fuse_mhartid_i     // Fuse MHARTID value
+
 );
 
 //-------------------------------------------------------------------------------
@@ -139,29 +140,6 @@ logic [`SCR1_IMEM_DWIDTH-1:0]               ifu2idu_instr;          // IFU instr
 logic                                       ifu2idu_imem_err;       // IFU instruction access fault
 logic                                       ifu2idu_err_rvi_hi;     // 1 - imem fault when trying to fetch second half of an unaligned RVI instruction
 logic                                       idu2ifu_rdy;            // IDU ready for new data
-
-`ifdef SCR1_BPU_EN
-// BPU signals
-logic                                       ifu2idu_bpu_pred;
-logic                                       ifu2idu_bpu_vld;
-logic [`SCR1_XLEN-1:0]                      ifu2idu_bpu_target;
-logic                                       ifu2idu_bpu_str;
-logic [`SCR1_XLEN-1:0]                      idu2exu_bpu_target;
-logic                                       idu2exu_bpu_str;
-logic                                       idu2exu_bpu_pred;
-logic                                       idu2exu_bpu_vld;
-logic                                       exu2ifu_bpu_train_vld;
-logic [`SCR1_XLEN-1:0]                      exu2ifu_bpu_train_pc;
-logic                                       exu2ifu_bpu_train_taken;
-logic                                       exu2ifu_bpu_flush;       // FENCE.I BHT flush
-// OPTIMIZATION: BPU steer bypass flag (IFU→IDU→EXU path)
-logic                                       ifu2idu_bpu_steer_bypass;
-logic                                       idu2exu_bpu_steer_bypass;
-// OPTIMIZATION: RAS training interface (EXU→IFU→BPU path)
-logic                                       exu2ifu_bpu_ras_push;
-logic [`SCR1_XLEN-1:0]                      exu2ifu_bpu_ras_push_addr;
-logic                                       exu2ifu_bpu_ras_is_return;
-`endif // SCR1_BPU_EN
 
 // IDU <-> EXU
 logic                                       idu2exu_req;            // IDU request
@@ -295,13 +273,86 @@ logic                                       exu_busy;
 logic                                       pipe2clkctl_wake_req_o;
 `endif // SCR1_CLKCTRL_EN
 
+`ifdef SCR1_EARLY_BRANCH
+logic [`SCR1_XLEN-1:0]                      ifu2idu_pc;
+logic                                       idu2ifu_branch_req;
+logic [`SCR1_XLEN-1:0]                      idu2ifu_branch_target;
+logic [`SCR1_XLEN-1:0]                      mprf2idu_rs1_data;
+logic [`SCR1_XLEN-1:0]                      mprf2idu_rs2_data;
+logic [`SCR1_MPRF_AWIDTH-1:0]               idu2mprf_rs1_addr;
+logic [`SCR1_MPRF_AWIDTH-1:0]               idu2mprf_rs2_addr;
+`endif
+
+`ifdef SCR1_MEM_STAGE_EN
+
+// EXU -> MEM
+logic                               exu2mem_req;
+type_scr1_lsu_cmd_sel_e             exu2mem_lsu_cmd;
+logic [`SCR1_XLEN-1:0]              exu2mem_addr;
+logic [`SCR1_XLEN-1:0]              exu2mem_sdata;
+logic [`SCR1_MPRF_AWIDTH-1:0]       exu2mem_rd_addr;
+logic [`SCR1_XLEN-1:0]              exu2mem_pc;
+logic                               exu2mem_rd_w_req;
+
+// MEM -> EXU
+logic                               mem2exu_rdy;
+logic                               mem2exu_done;
+logic [`SCR1_XLEN-1:0]              mem2exu_ldata;
+logic [`SCR1_MPRF_AWIDTH-1:0]       mem2exu_rd_addr;
+logic                               mem2exu_rd_w_req;
+logic [`SCR1_XLEN-1:0]              mem2exu_pc;
+logic [`SCR1_XLEN-1:0]              mem2exu_addr;
+logic                               mem2exu_exc;
+type_scr1_exc_code_e                mem2exu_exc_code;
+
+`endif
+
+`ifdef SCR1_BPU_EN
+// IFU -> IDU
+logic                       ifu2idu_bpu_pred;
+logic                       ifu2idu_bpu_vld;
+logic [`SCR1_XLEN-1:0]      ifu2idu_bpu_target;
+logic                       ifu2idu_bpu_str;
+logic                       ifu2idu_bpu_steer_bypass;
+
+// IDU -> EXU
+logic                       idu2exu_bpu_pred;
+logic                       idu2exu_bpu_vld;
+logic [`SCR1_XLEN-1:0]      idu2exu_bpu_target;
+logic                       idu2exu_bpu_str;
+logic                       idu2exu_bpu_steer_bypass;
+
+// EXU -> IFU, BPU training / RAS
+logic                       exu2ifu_bpu_train_vld;
+logic [`SCR1_XLEN-1:0]      exu2ifu_bpu_train_pc;
+logic                       exu2ifu_bpu_train_taken;
+logic [`SCR1_XLEN-1:0]      exu2ifu_bpu_train_target;
+logic                       exu2ifu_bpu_ras_push;
+logic [`SCR1_XLEN-1:0]      exu2ifu_bpu_ras_push_addr;
+logic                       exu2ifu_bpu_ras_is_return;
+logic                       exu2ifu_bpu_flush;
+
+`endif // SCR1_BPU_EN
+
 //-------------------------------------------------------------------------------
 // Pipeline logic
 //-------------------------------------------------------------------------------
+logic                       ifu_pc_new_req;
+logic [`SCR1_XLEN-1:0]      ifu_pc_new;
+
+`ifdef SCR1_EARLY_BRANCH
+assign ifu_pc_new_req = new_pc_req | idu2ifu_branch_req;
+assign ifu_pc_new = new_pc_req ? new_pc : idu2ifu_branch_target;
+`else
+assign ifu_pc_new_req = new_pc_req;
+assign ifu_pc_new     = new_pc;
+`endif // SCR1_EARLY_BRANCH
+
 assign stop_fetch   = wfi_run2halt
 `ifdef SCR1_DBG_EN
-                    | fetch_pbuf;
+                    | fetch_pbuf
 `endif // SCR1_DBG_EN
+                    ;
 
 `ifdef SCR1_CLKCTRL_EN
 assign pipe2clkctl_sleep_req_o = wfi_halted & ~imem_txns_pending;
@@ -332,12 +383,9 @@ scr1_pipe_ifu i_pipe_ifu (
     .imem2ifu_resp_i          (imem2pipe_resp_i   ),
 
     // New PC interface
-    .exu2ifu_pc_new_req_i     (new_pc_req         ),
-    .exu2ifu_pc_new_i         (new_pc             ),
+    .exu2ifu_pc_new_req_i     (ifu_pc_new_req     ),
+    .exu2ifu_pc_new_i         (ifu_pc_new         ),
     .pipe2ifu_stop_fetch_i    (stop_fetch         ),
-`ifdef SCR1_BPU_EN
-    .exu2ifu_bpu_flush_i      (exu2ifu_bpu_flush  ),
-`endif // SCR1_BPU_EN
 
 `ifdef SCR1_DBG_EN
     // IFU <-> HDU Program Buffer interface
@@ -350,6 +398,26 @@ scr1_pipe_ifu i_pipe_ifu (
 `ifdef SCR1_CLKCTRL_EN
     .ifu2pipe_imem_txns_pnd_o (imem_txns_pending  ),
 `endif // SCR1_CLKCTRL_EN
+`ifdef SCR1_EARLY_BRANCH
+    .ifu2idu_pc_o              (ifu2idu_pc),
+`endif // SCR1_EARLY_BRANCH
+
+`ifdef SCR1_BPU_EN
+    .exu2ifu_bpu_flush_i         (exu2ifu_bpu_flush),
+    .ifu2idu_bpu_pred_o          (ifu2idu_bpu_pred),
+    .ifu2idu_bpu_vld_o           (ifu2idu_bpu_vld),
+    .ifu2idu_bpu_target_o        (ifu2idu_bpu_target),
+    .ifu2idu_bpu_str_o           (ifu2idu_bpu_str),
+    .ifu2idu_bpu_steer_bypass_o  (ifu2idu_bpu_steer_bypass),
+
+    .exu2ifu_bpu_train_vld_i     (exu2ifu_bpu_train_vld),
+    .exu2ifu_bpu_train_pc_i      (exu2ifu_bpu_train_pc),
+    .exu2ifu_bpu_train_taken_i   (exu2ifu_bpu_train_taken),
+    .exu2ifu_bpu_train_target_i  (exu2ifu_bpu_train_target),
+    .exu2ifu_bpu_ras_push_i      (exu2ifu_bpu_ras_push),
+    .exu2ifu_bpu_ras_push_addr_i (exu2ifu_bpu_ras_push_addr),
+    .exu2ifu_bpu_ras_is_return_i (exu2ifu_bpu_ras_is_return),
+`endif
 
     // IFU <-> IDU interface
     .idu2ifu_rdy_i            (idu2ifu_rdy        ),
@@ -357,23 +425,6 @@ scr1_pipe_ifu i_pipe_ifu (
     .ifu2idu_imem_err_o       (ifu2idu_imem_err   ),
     .ifu2idu_err_rvi_hi_o     (ifu2idu_err_rvi_hi ),
     .ifu2idu_vd_o             (ifu2idu_vd         )
-`ifdef SCR1_BPU_EN
-    ,
-    // BPU interface
-    .ifu2idu_bpu_pred_o       (ifu2idu_bpu_pred       ),
-    .ifu2idu_bpu_vld_o        (ifu2idu_bpu_vld        ),
-    .ifu2idu_bpu_target_o     (ifu2idu_bpu_target     ),
-    .ifu2idu_bpu_str_o        (ifu2idu_bpu_str        ),
-    .exu2ifu_bpu_train_vld_i  (exu2ifu_bpu_train_vld ),
-    .exu2ifu_bpu_train_pc_i   (exu2ifu_bpu_train_pc  ),
-    .exu2ifu_bpu_train_taken_i (exu2ifu_bpu_train_taken),
-// OPTIMIZATION: RAS training ports (EXU→IFU→BPU)
-    .exu2ifu_bpu_ras_push_i      (exu2ifu_bpu_ras_push      ),
-    .exu2ifu_bpu_ras_push_addr_i (exu2ifu_bpu_ras_push_addr ),
-    .exu2ifu_bpu_ras_is_return_i (exu2ifu_bpu_ras_is_return ),
-// OPTIMIZATION: BPU steer bypass output (IFU→IDU)
-    .ifu2idu_bpu_steer_bypass_o (ifu2idu_bpu_steer_bypass )
-`endif // SCR1_BPU_EN
 );
 
 //-------------------------------------------------------------------------------
@@ -389,19 +440,6 @@ scr1_pipe_idu i_pipe_idu (
     .ifu2idu_imem_err_i     (ifu2idu_imem_err  ),
     .ifu2idu_err_rvi_hi_i   (ifu2idu_err_rvi_hi),
     .ifu2idu_vd_i           (ifu2idu_vd        ),
-`ifdef SCR1_BPU_EN
-    .ifu2idu_bpu_pred_i       (ifu2idu_bpu_pred       ),
-    .ifu2idu_bpu_vld_i        (ifu2idu_bpu_vld        ),
-    .ifu2idu_bpu_target_i     (ifu2idu_bpu_target     ),
-    .ifu2idu_bpu_str_i        (ifu2idu_bpu_str        ),
-    .idu2exu_bpu_pred_o       (idu2exu_bpu_pred       ),
-    .idu2exu_bpu_vld_o        (idu2exu_bpu_vld        ),
-    .idu2exu_bpu_target_o     (idu2exu_bpu_target     ),
-    .idu2exu_bpu_str_o        (idu2exu_bpu_str        ),
-// OPTIMIZATION: BPU steer bypass flag (IFU→IDU→EXU)
-    .ifu2idu_bpu_steer_bypass_i (ifu2idu_bpu_steer_bypass),
-    .idu2exu_bpu_steer_bypass_o (idu2exu_bpu_steer_bypass),
-`endif // SCR1_BPU_EN
 
     .idu2exu_req_o          (idu2exu_req       ),
     .idu2exu_cmd_o          (idu2exu_cmd       ),
@@ -411,6 +449,28 @@ scr1_pipe_idu i_pipe_idu (
     .idu2exu_use_rd_o       (idu2exu_use_rd    ),
     .idu2exu_use_imm_o      (idu2exu_use_imm   ),
 `endif // SCR1_NO_EXE_STAGE
+`ifdef SCR1_EARLY_BRANCH
+    .ifu2idu_pc_i            (ifu2idu_pc),
+    .idu2mprf_rs1_addr_o     (idu2mprf_rs1_addr),
+    .mprf2idu_rs1_data_i     (mprf2idu_rs1_data),
+    .idu2mprf_rs2_addr_o     (idu2mprf_rs2_addr),
+    .mprf2idu_rs2_data_i     (mprf2idu_rs2_data),
+    .idu2ifu_branch_req_o    (idu2ifu_branch_req),
+    .idu2ifu_branch_target_o (idu2ifu_branch_target),
+`endif // SCR1_EARLY_BRANCH
+`ifdef SCR1_BPU_EN
+    .ifu2idu_bpu_pred_i          (ifu2idu_bpu_pred),
+    .ifu2idu_bpu_vld_i           (ifu2idu_bpu_vld),
+    .ifu2idu_bpu_target_i        (ifu2idu_bpu_target),
+    .ifu2idu_bpu_str_i           (ifu2idu_bpu_str),
+    .ifu2idu_bpu_steer_bypass_i  (ifu2idu_bpu_steer_bypass),
+
+    .idu2exu_bpu_pred_o          (idu2exu_bpu_pred),
+    .idu2exu_bpu_vld_o           (idu2exu_bpu_vld),
+    .idu2exu_bpu_target_o        (idu2exu_bpu_target),
+    .idu2exu_bpu_str_o           (idu2exu_bpu_str),
+    .idu2exu_bpu_steer_bypass_o  (idu2exu_bpu_steer_bypass),
+`endif
     .exu2idu_rdy_i          (exu2idu_rdy       )
 );
 
@@ -435,6 +495,21 @@ scr1_pipe_exu i_pipe_exu (
     .idu2exu_use_rd_i               (idu2exu_use_rd          ),
     .idu2exu_use_imm_i              (idu2exu_use_imm         ),
 `endif // SCR1_NO_EXE_STAGE
+`ifdef SCR1_BPU_EN
+    .idu2exu_bpu_pred_i             (idu2exu_bpu_pred),
+    .idu2exu_bpu_vld_i              (idu2exu_bpu_vld),
+    .idu2exu_bpu_target_i           (idu2exu_bpu_target),
+    .idu2exu_bpu_str_i              (idu2exu_bpu_str),
+    .idu2exu_bpu_steer_bypass_i     (idu2exu_bpu_steer_bypass),
+    .exu2ifu_bpu_train_vld_o        (exu2ifu_bpu_train_vld),
+    .exu2ifu_bpu_train_pc_o         (exu2ifu_bpu_train_pc),
+    .exu2ifu_bpu_train_taken_o      (exu2ifu_bpu_train_taken),
+    .exu2ifu_bpu_train_target_o     (exu2ifu_bpu_train_target),
+    .exu2ifu_bpu_ras_push_o         (exu2ifu_bpu_ras_push),
+    .exu2ifu_bpu_ras_push_addr_o    (exu2ifu_bpu_ras_push_addr),
+    .exu2ifu_bpu_ras_is_return_o    (exu2ifu_bpu_ras_is_return),
+    .exu2ifu_bpu_flush_o            (exu2ifu_bpu_flush),
+`endif
 
     // EXU <-> MPRF interface
     .exu2mprf_rs1_addr_o            (exu2mprf_rs1_addr       ),
@@ -467,6 +542,8 @@ scr1_pipe_exu i_pipe_exu (
     .csr2exu_mstatus_mie_up_i       (csr2exu_mstatus_mie_up  ),
 
     // EXU <-> DMEM interface
+`ifndef SCR1_MEM_STAGE_EN
+
     .exu2dmem_req_o                 (pipe2dmem_req_o         ),
     .exu2dmem_cmd_o                 (pipe2dmem_cmd_o         ),
     .exu2dmem_width_o               (pipe2dmem_width_o       ),
@@ -475,6 +552,20 @@ scr1_pipe_exu i_pipe_exu (
     .dmem2exu_req_ack_i             (dmem2pipe_req_ack_i     ),
     .dmem2exu_rdata_i               (dmem2pipe_rdata_i       ),
     .dmem2exu_resp_i                (dmem2pipe_resp_i        ),
+
+
+`else
+
+    .exu2dmem_req_o                 (                        ),
+    .exu2dmem_cmd_o                 (                        ),
+    .exu2dmem_width_o               (                        ),
+    .exu2dmem_addr_o                (                        ),
+    .exu2dmem_wdata_o               (                        ),
+    .dmem2exu_req_ack_i             (1'b0                    ),
+    .dmem2exu_rdata_i               ('0                      ),
+    .dmem2exu_resp_i                (SCR1_MEM_RESP_NOTRDY    ),
+
+`endif
 
 `ifdef SCR1_DBG_EN
     // EXU <-> HDU interface
@@ -495,14 +586,18 @@ scr1_pipe_exu i_pipe_exu (
     .exu2tdu_imon_o                 (exu2tdu_i_mon           ),
     .tdu2exu_ibrkpt_match_i         (tdu2exu_i_match         ),
     .tdu2exu_ibrkpt_exc_req_i       (tdu2exu_i_x_req         ),
+`ifdef SCR1_MEM_STAGE_EN
+    .lsu2tdu_dmon_o                 (                        ),
+  `else // SCR1_MEM_STAGE_EN
     .lsu2tdu_dmon_o                 (lsu2tdu_d_mon           ),
+  `endif
     .tdu2lsu_ibrkpt_exc_req_i       (tdu2lsu_i_x_req         ),
     .tdu2lsu_dbrkpt_match_i         (tdu2lsu_d_match         ),
     .tdu2lsu_dbrkpt_exc_req_i       (tdu2lsu_d_x_req         ),
     .exu2tdu_ibrkpt_ret_o           (exu2tdu_bp_retire       ),
- `ifdef SCR1_DBG_EN
+  `ifdef SCR1_DBG_EN
     .exu2hdu_ibrkpt_hw_o            (brkpt_hw                ),
- `endif // SCR1_DBG_EN
+  `endif // SCR1_DBG_EN
 `endif // SCR1_TDU_EN
 
     // EXU control
@@ -520,29 +615,82 @@ scr1_pipe_exu i_pipe_exu (
 `ifdef SCR1_CLKCTRL_EN
     .exu2pipe_wfi_halted_o          (wfi_halted              ),
 `endif // SCR1_CLKCTRL_EN
+`ifdef SCR1_MEM_STAGE_EN
+    // EXU <-> MEM
+    .exu2mem_req_o                  (exu2mem_req             ),
+    .exu2mem_lsu_cmd_o              (exu2mem_lsu_cmd         ),
+    .exu2mem_addr_o                 (exu2mem_addr            ),
+    .exu2mem_sdata_o                (exu2mem_sdata           ),
+    .exu2mem_rd_addr_o              (exu2mem_rd_addr         ),
+    .exu2mem_pc_o                   (exu2mem_pc              ),
+    .exu2mem_rd_w_req_o             (exu2mem_rd_w_req        ),
+    
+
+    .mem2exu_rdy_i                  (mem2exu_rdy             ),
+    .mem2exu_done_i                 (mem2exu_done            ),
+    .mem2exu_ldata_i                (mem2exu_ldata           ),
+    .mem2exu_exc_i                  (mem2exu_exc             ),
+    .mem2exu_exc_code_i             (mem2exu_exc_code        ),
+    .mem2exu_rd_addr_i              (mem2exu_rd_addr         ),
+    .mem2exu_rd_w_req_i             (mem2exu_rd_w_req        ),
+    .mem2exu_pc_i                   (mem2exu_pc              ),
+    .mem2exu_addr_i                 (mem2exu_addr            ),
+
+`endif // SCR1_MEM_STAGE_EN
     .exu2pipe_pc_curr_o             (curr_pc                 ),
     .exu2csr_pc_next_o              (next_pc                 ),
     .exu2ifu_pc_new_req_o           (new_pc_req              ),
     .exu2ifu_pc_new_o               (new_pc                  )
-`ifdef SCR1_BPU_EN
-    ,
-    .exu2ifu_bpu_flush_o      (exu2ifu_bpu_flush      ),
-    .idu2exu_bpu_pred_i            (idu2exu_bpu_pred        ),
-    .idu2exu_bpu_vld_i             (idu2exu_bpu_vld         ),
-    .idu2exu_bpu_target_i          (idu2exu_bpu_target      ),
-    .idu2exu_bpu_str_i             (idu2exu_bpu_str         ),
-    .exu2ifu_bpu_train_vld_o       (exu2ifu_bpu_train_vld  ),
-    .exu2ifu_bpu_train_pc_o        (exu2ifu_bpu_train_pc   ),
-    .exu2ifu_bpu_train_taken_o     (exu2ifu_bpu_train_taken),
-// OPTIMIZATION: RAS training outputs (EXU→IFU→BPU)
-    .exu2ifu_bpu_ras_push_o      (exu2ifu_bpu_ras_push      ),
-    .exu2ifu_bpu_ras_push_addr_o (exu2ifu_bpu_ras_push_addr ),
-    .exu2ifu_bpu_ras_is_return_o (exu2ifu_bpu_ras_is_return ),
-// OPTIMIZATION: BPU steer bypass input (IDU→EXU)
-    .idu2exu_bpu_steer_bypass_i (idu2exu_bpu_steer_bypass )
-`endif // SCR1_BPU_EN
+);
+//-------------------------------------------------------------------------------
+// Memory unit
+//-------------------------------------------------------------------------------
+`ifdef SCR1_MEM_STAGE_EN
+
+scr1_pipe_mem i_pipe_mem (
+    .rst_n                      (pipe_rst_n),
+    .clk                        (clk),
+
+    // EXU -> MEM
+    .exu2mem_req_i              (exu2mem_req             ),
+    .exu2mem_lsu_cmd_i          (exu2mem_lsu_cmd         ),
+    .exu2mem_addr_i             (exu2mem_addr            ),
+    .exu2mem_sdata_i            (exu2mem_sdata           ),
+    .exu2mem_rd_addr_i          (exu2mem_rd_addr         ),
+    .exu2mem_pc_i               (exu2mem_pc              ),
+    .exu2mem_rd_w_req_i         (exu2mem_rd_w_req        ),
+
+    // MEM -> EXU
+    .mem2exu_rdy_o              (mem2exu_rdy             ),
+    .mem2exu_done_o             (mem2exu_done            ),
+    .mem2exu_ldata_o            (mem2exu_ldata           ),
+    .mem2exu_exc_o              (mem2exu_exc             ),
+    .mem2exu_exc_code_o         (mem2exu_exc_code        ),
+    .mem2exu_rd_addr_o          (mem2exu_rd_addr         ),
+    .mem2exu_rd_w_req_o         (mem2exu_rd_w_req        ),
+    .mem2exu_pc_o               (mem2exu_pc              ),
+    .mem2exu_addr_o             (mem2exu_addr            ),
+
+`ifdef SCR1_TDU_EN
+    // Existing top-level TDU signals
+    .mem2tdu_dmon_o             (lsu2tdu_d_mon),
+    .tdu2mem_ibrkpt_exc_req_i   (tdu2lsu_i_x_req),
+    .tdu2mem_dbrkpt_exc_req_i   (tdu2lsu_d_x_req),
+`endif
+
+    // MEM owns the external DMEM interface
+    .mem2dmem_req_o             (pipe2dmem_req_o),
+    .mem2dmem_cmd_o             (pipe2dmem_cmd_o),
+    .mem2dmem_width_o           (pipe2dmem_width_o),
+    .mem2dmem_addr_o            (pipe2dmem_addr_o),
+    .mem2dmem_wdata_o           (pipe2dmem_wdata_o),
+
+    .dmem2mem_req_ack_i         (dmem2pipe_req_ack_i),
+    .dmem2mem_rdata_i           (dmem2pipe_rdata_i),
+    .dmem2mem_resp_i            (dmem2pipe_resp_i)
 );
 
+`endif // SCR1_MEM_STAGE_EN
 //-------------------------------------------------------------------------------
 // Multi-port register file
 //-------------------------------------------------------------------------------
@@ -551,6 +699,12 @@ scr1_pipe_mprf i_pipe_mprf (
     .rst_n                  (pipe_rst_n       ),
 `endif // SCR1_MPRF_RST_EN
     .clk                    (clk              ),
+`ifdef SCR1_EARLY_BRANCH
+    .idu2mprf_rs1_addr_i     (idu2mprf_rs1_addr),
+    .mprf2idu_rs1_data_o     (mprf2idu_rs1_data),
+    .idu2mprf_rs2_addr_i     (idu2mprf_rs2_addr),
+    .mprf2idu_rs2_data_o     (mprf2idu_rs2_data),
+`endif // SCR1_EARLY_BRANCH
 
     // EXU <-> MPRF interface
     .exu2mprf_rs1_addr_i    (exu2mprf_rs1_addr),
@@ -560,6 +714,7 @@ scr1_pipe_mprf i_pipe_mprf (
     .exu2mprf_w_req_i       (exu2mprf_w_req   ),
     .exu2mprf_rd_addr_i     (exu2mprf_rd_addr ),
     .exu2mprf_rd_data_i     (exu2mprf_rd_data )
+
 );
 
 //-------------------------------------------------------------------------------

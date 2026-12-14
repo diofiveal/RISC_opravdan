@@ -1,4 +1,4 @@
-/// Copyright by Syntacore LLC © 2016-2021. See LICENSE for details
+/// Copyright by Syntacore LLC � 2016-2021. See LICENSE for details
 /// @file       <scr1_pipe_exu.sv>
 /// @brief      Execution Unit (EXU)
 ///
@@ -70,22 +70,6 @@ module scr1_pipe_exu (
     input   logic                               idu2exu_use_rd_i,           // Clock gating on rd_addr field
     input   logic                               idu2exu_use_imm_i,          // Clock gating on imm field
 `endif // SCR1_NO_EXE_STAGE
-`ifdef SCR1_BPU_EN
-    // BPU interface
-    input   logic                               idu2exu_bpu_pred_i,         // BPU predicted taken
-    input   logic                               idu2exu_bpu_vld_i,          // BPU prediction valid
-    output  logic                               exu2ifu_bpu_train_vld_o,    // BPU train valid
-    output  logic [`SCR1_XLEN-1:0]              exu2ifu_bpu_train_pc_o,     // BPU train PC
-    output  logic                               exu2ifu_bpu_train_taken_o,  // BPU train taken
-    // OPTIMIZATION: RAS training interface (push/pop at commit time)
-    output  logic                               exu2ifu_bpu_ras_push_o,      // RAS push (call: JAL/JALR/C.JAL/C.JALR with rd=ra)
-    output  logic [`SCR1_XLEN-1:0]              exu2ifu_bpu_ras_push_addr_o, // RAS push address (PC+2/4)
-    output  logic                               exu2ifu_bpu_ras_is_return_o, // RAS pop (return: JALR rs1=ra rd=x0, C.JR rs1=ra)
-    // OPTIMIZATION: BPU steer bypass flag (for conditional FIX #4)
-    input   logic                               idu2exu_bpu_steer_bypass_i, // Instruction was bypassed & BPU steered
-    input   logic                               idu2exu_bpu_str_i,          // v20: slot was BPU-steered (queue clean behind)
-    input   logic [`SCR1_XLEN-1:0]              idu2exu_bpu_target_i,       // v20: BPU predicted target
-`endif // SCR1_BPU_EN
 
     // EXU <-> MPRF interface
     output  logic [`SCR1_MPRF_AWIDTH-1:0]       exu2mprf_rs1_addr_o,        // MPRF rs1 read address
@@ -171,13 +155,47 @@ module scr1_pipe_exu (
 `ifdef SCR1_CLKCTRL_EN
     output  logic                               exu2pipe_wfi_halted_o,      // WFI halted state
 `endif // SCR1_CLKCTRL_EN
+`ifdef SCR1_MEM_STAGE_EN
+    // EXU -> MEM
+    output  logic                               exu2mem_req_o,
+    output  type_scr1_lsu_cmd_sel_e             exu2mem_lsu_cmd_o,
+    output  logic [`SCR1_XLEN-1:0]              exu2mem_addr_o,
+    output  logic [`SCR1_XLEN-1:0]              exu2mem_sdata_o,
+    output  logic [`SCR1_MPRF_AWIDTH-1:0]       exu2mem_rd_addr_o,
+    output  logic [`SCR1_XLEN-1:0]              exu2mem_pc_o,
+    output  logic                               exu2mem_rd_w_req_o,
+
+    // MEM -> EXU
+    input   logic                               mem2exu_rdy_i,
+    input   logic                               mem2exu_done_i,
+    input   logic [`SCR1_XLEN-1:0]              mem2exu_ldata_i,
+    input   logic                               mem2exu_exc_i,
+    input   type_scr1_exc_code_e                mem2exu_exc_code_i,
+    input   logic [`SCR1_MPRF_AWIDTH-1:0]       mem2exu_rd_addr_i,
+    input   logic                               mem2exu_rd_w_req_i,
+    input   logic [`SCR1_XLEN-1:0]              mem2exu_pc_i,
+    input   logic [`SCR1_XLEN-1:0]              mem2exu_addr_i,
+`endif
+`ifdef SCR1_BPU_EN
+    // BPU interface
+    input   logic                               idu2exu_bpu_pred_i,
+    input   logic                               idu2exu_bpu_vld_i,
+    input   logic [`SCR1_XLEN-1:0]              idu2exu_bpu_target_i,
+    input   logic                               idu2exu_bpu_str_i,
+    input   logic                               idu2exu_bpu_steer_bypass_i,
+    output  logic                               exu2ifu_bpu_train_vld_o,
+    output  logic [`SCR1_XLEN-1:0]              exu2ifu_bpu_train_pc_o,
+    output  logic                               exu2ifu_bpu_train_taken_o,
+    output  logic [`SCR1_XLEN-1:0]              exu2ifu_bpu_train_target_o,
+    output  logic                               exu2ifu_bpu_ras_push_o,
+    output  logic [`SCR1_XLEN-1:0]              exu2ifu_bpu_ras_push_addr_o,
+    output  logic                               exu2ifu_bpu_ras_is_return_o,
+    output  logic                               exu2ifu_bpu_flush_o,
+`endif // SCR1_BPU_EN
     output  logic [`SCR1_XLEN-1:0]              exu2pipe_pc_curr_o,         // Current PC
     output  logic [`SCR1_XLEN-1:0]              exu2csr_pc_next_o,          // Next PC
     output  logic                               exu2ifu_pc_new_req_o,       // New PC request
     output  logic [`SCR1_XLEN-1:0]              exu2ifu_pc_new_o            // New PC data
-`ifdef SCR1_BPU_EN
-    ,output  logic                              exu2ifu_bpu_flush_o         // Flush BHT on FENCE.I
-`endif // SCR1_BPU_EN
 );
 
 //------------------------------------------------------------------------------
@@ -271,24 +289,28 @@ logic [`SCR1_XLEN-1:0]              inc_pc;
 logic                               branch_taken;
 logic                               jb_taken;
 logic [`SCR1_XLEN-1:0]              jb_new_pc;
+
 `ifdef SCR1_BPU_EN
-// FIX #1 [BUG-EXU-BPU-TIMING]: Latch BPU prediction alongside the instruction.
-// In the 3-stage pipeline (SCR1_NO_DEC_STAGE), the instruction is latched into
-// exu_queue and executed in the NEXT cycle. However, idu2exu_bpu_pred_i and
-// idu2exu_bpu_vld_i are live combinational inputs that correspond to the
-// instruction IDU is sending THIS cycle (the next instruction), not the one
-// currently in exu_queue. Using live signals caused misprediction checks to
-// compare the wrong prediction with the actual branch outcome, leading to
-// missed mispredictions and spurious flushes.
 logic                               exu_bpu_pred_ff;
 logic                               exu_bpu_vld_ff;
-// OPTIMIZATION: Latch steer_bypass flag for conditional FIX #4 logic.
-// Tracks whether the instruction in exu_queue was bypassed (queue was empty)
-// AND BPU steered (predicted taken) at fetch time.
-logic                               exu_bpu_steer_bypass_ff;
-logic                               exu_bpu_str_ff;
 logic [`SCR1_XLEN-1:0]              exu_bpu_target_ff;
-`endif // SCR1_BPU_EN
+logic                               exu_bpu_str_ff;
+logic                               exu_bpu_steer_bypass_ff;
+logic                               bpu_flush_skip;
+logic                               bpu_commit_pulse;
+logic                               bpu_ctrl_commit;
+`ifndef SCR1_EARLY_BRANCH
+logic                               bpu_mispredict;
+logic                               bpu_pred_taken_eff;
+`endif // ~SCR1_EARLY_BRANCH
+`endif
+
+
+`ifdef SCR1_EARLY_BRANCH
+logic                               early_branch_mispredict;
+logic                               branch_redirect_req;
+logic [`SCR1_XLEN-1:0]              branch_redirect_pc;
+`endif // SCR1_EARLY_BRANCH
 `ifndef SCR1_RVC_EXT
 logic                               jb_misalign;
 `endif
@@ -325,6 +347,43 @@ scr1_csr_access_e                   csr_access_ff;
 scr1_csr_access_e                   csr_access_next;
 logic                               csr_access_init;
 
+`ifdef SCR1_MEM_STAGE_EN
+logic                               lsu_load_req;         // For activating flag that points to use rd
+logic                               load_wb_req;
+logic                               exu_stage_rdy;
+logic                               mem_pending;
+logic                               mem_accept;
+
+logic                               mem_retire;
+logic                               exu_local_retire;
+logic                               exu_local_exc_req;    // Local exception from EXU
+logic                               exu_commit;
+
+logic                               exu_pc_advance;
+logic                               load_raw_hazard;
+
+logic                               wb_vd_ff;
+logic [`SCR1_MPRF_AWIDTH-1:0]       wb_rd_addr_ff;
+logic [`SCR1_XLEN-1:0]              wb_rd_data_ff;
+logic [`SCR1_XLEN-1:0]              wb_pc_ff;
+
+logic                               wb_bufferable;
+logic                               wb_push;
+logic [`SCR1_XLEN-1:0]              wb_push_data;
+
+logic                               wb_commit;
+logic                               wb_retire;
+logic                               wb_raw_hazard;
+logic                               exu_order_block;
+
+// IRQ drain request. In MEM-stage configuration an interrupt must not depend
+// combinationally on exu_rdy/IALU/MDU completion. Once an eligible IRQ is
+// present, stop accepting younger instructions, let the current pipeline
+// contents drain, and take the IRQ only when EXU and the following buffers
+// are empty.
+logic                               irq_drain_req;
+`endif // SCR1_MEM_STAGE_EN
+
 //------------------------------------------------------------------------------
 // Instruction execution queue
 //------------------------------------------------------------------------------
@@ -357,7 +416,16 @@ assign exu_queue_en = exu2idu_rdy_o & idu2exu_req_i;
 // EXU queue valid flag register
 //------------------------------------------------------------------------------
 
-assign exu_queue_vd_upd = exu_queue_barrier | exu_rdy;
+`ifdef SCR1_MEM_STAGE_EN
+assign exu_queue_vd_upd =
+       exu_queue_barrier
+     | exu_stage_rdy
+     | mem2exu_exc_i;
+`else
+assign exu_queue_vd_upd =
+       exu_queue_barrier
+     | exu_rdy;
+`endif
 
 always_ff @(posedge clk, negedge rst_n) begin
     if (~rst_n) begin
@@ -367,7 +435,16 @@ always_ff @(posedge clk, negedge rst_n) begin
     end
 end
 
+`ifdef SCR1_MEM_STAGE_EN
+// Next valid is based on the real IDU->EXU handshake. During IRQ drain IDU
+// may keep req asserted while EXU deasserts ready; in that case the stale EXU
+// queue must not become valid again without an accepted instruction.
+assign exu_queue_vd_next = ~exu_queue_barrier
+                         & exu_queue_en
+                         & ~exu2ifu_pc_new_req_o;
+`else
 assign exu_queue_vd_next = ~exu_queue_barrier & idu2exu_req_i & ~exu2ifu_pc_new_req_o;
+`endif
 assign exu_queue_vd      = exu_queue_vd_ff;
 
 // EXU queue register
@@ -385,6 +462,10 @@ always_ff @(posedge clk) begin
         exu_queue.rd_wb_sel      <= idu2exu_cmd_i.rd_wb_sel;
         exu_queue.jump_req       <= idu2exu_cmd_i.jump_req;
         exu_queue.branch_req     <= idu2exu_cmd_i.branch_req;
+`ifdef SCR1_EARLY_BRANCH
+        exu_queue.early_branch_valid <= idu2exu_cmd_i.early_branch_valid;
+        exu_queue.early_branch_taken <= idu2exu_cmd_i.early_branch_taken;
+`endif // SCR1_EARLY_BRANCH
         exu_queue.mret_req       <= idu2exu_cmd_i.mret_req;
         exu_queue.fencei_req     <= idu2exu_cmd_i.fencei_req;
         exu_queue.wfi_req        <= idu2exu_cmd_i.wfi_req;
@@ -392,6 +473,13 @@ always_ff @(posedge clk) begin
         exu_queue.exc_code       <= idu2exu_cmd_i.exc_code;
         idu2exu_use_rs1_ff       <= idu2exu_use_rs1_i;
         idu2exu_use_rs2_ff       <= idu2exu_use_rs2_i;
+`ifdef SCR1_BPU_EN
+        exu_bpu_pred_ff          <= idu2exu_bpu_pred_i;
+        exu_bpu_vld_ff           <= idu2exu_bpu_vld_i;
+        exu_bpu_target_ff        <= idu2exu_bpu_target_i;
+        exu_bpu_str_ff           <= idu2exu_bpu_str_i;
+        exu_bpu_steer_bypass_ff  <= idu2exu_bpu_steer_bypass_i;
+`endif // SCR1_BPU_EN
         if (idu2exu_use_rs1_i) begin
             exu_queue.rs1_addr   <= idu2exu_cmd_i.rs1_addr;
         end
@@ -404,15 +492,6 @@ always_ff @(posedge clk) begin
         if (idu2exu_use_imm_i) begin
             exu_queue.imm        <= idu2exu_cmd_i.imm;
         end
-`ifdef SCR1_BPU_EN
-        // FIX #1 [BUG-EXU-BPU-TIMING]: Latch BPU prediction with the instruction.
-        exu_bpu_pred_ff       <= idu2exu_bpu_pred_i;
-        exu_bpu_vld_ff        <= idu2exu_bpu_vld_i;
-        // OPTIMIZATION: Latch steer_bypass flag for conditional FIX #4 logic
-        exu_bpu_steer_bypass_ff <= idu2exu_bpu_steer_bypass_i;
-        exu_bpu_str_ff          <= idu2exu_bpu_str_i;
-        exu_bpu_target_ff       <= idu2exu_bpu_target_i;
-`endif // SCR1_BPU_EN
     end
 end
 
@@ -425,16 +504,14 @@ assign exu_queue_barrier = wfi_halted_ff | wfi_run_start_ff
 ;
 assign exu_queue_vd  = idu2exu_req_i & ~exu_queue_barrier;
 assign exu_queue     = idu2exu_cmd_i;
+
 `ifdef SCR1_BPU_EN
-// FIX #1 [BUG-EXU-BPU-TIMING]: In NO_EXE_STAGE mode, exu_queue is combinational
-// (no latching delay), so BPU signals are used directly — no latch needed.
 assign exu_bpu_pred_ff = idu2exu_bpu_pred_i;
 assign exu_bpu_vld_ff  = idu2exu_bpu_vld_i;
-// OPTIMIZATION: Latch steer_bypass flag for conditional FIX #4 logic
-assign exu_bpu_steer_bypass_ff = idu2exu_bpu_steer_bypass_i;
-assign exu_bpu_str_ff          = idu2exu_bpu_str_i;
 assign exu_bpu_target_ff       = idu2exu_bpu_target_i;
-`endif // SCR1_BPU_EN
+assign exu_bpu_str_ff          = idu2exu_bpu_str_i;
+assign exu_bpu_steer_bypass_ff = idu2exu_bpu_steer_bypass_i;
+`endif
 
 `endif // ~SCR1_NO_EXE_STAGE
 
@@ -456,12 +533,17 @@ assign exu_bpu_target_ff       = idu2exu_bpu_target_i;
 //------------------------------------------------------------------------------
 
 `ifdef SCR1_RVM_EXT
-assign ialu_vd  = exu_queue_vd & (exu_queue.ialu_cmd != SCR1_IALU_CMD_NONE)
+assign ialu_vd  = exu_queue_vd
+                & (exu_queue.ialu_cmd != SCR1_IALU_CMD_NONE)
+`ifdef SCR1_MEM_STAGE_EN
+                & ~load_raw_hazard
+                & ~wb_raw_hazard
+`endif
 `ifdef SCR1_TDU_EN
                 & ~tdu2exu_ibrkpt_exc_req_i
-`endif // SCR1_TDU_EN
+`endif
                 ;
-`endif // SCR1_RVM_EXT
+`endif
 
 always_comb begin
 `ifdef SCR1_RVM_EXT
@@ -536,17 +618,46 @@ assign jb_misalign  = exu_queue_vd  & jb_taken & |jb_new_pc[1:0];
 `endif // ~SCR1_RVC_EXT
 
 // Exception request
-assign exu_exc_req  = exu_queue_vd & (exu_queue.exc_req | lsu_exc_req
-                                                        | csr2exu_rw_exc_i
+`ifdef SCR1_MEM_STAGE_EN
+
+// ���������� ����������, ������� ������ ��������� � EXU
+assign exu_local_exc_req =
+       exu_queue_vd
+     & (exu_queue.exc_req
+      | csr2exu_rw_exc_i
 `ifndef SCR1_RVC_EXT
-                                                        | jb_misalign
-`endif // ~SCR1_RVC_EXT
+      | jb_misalign
+`endif
 `ifdef SCR1_TDU_EN
   `ifdef SCR1_DBG_EN
-                                                        | exu2hdu_ibrkpt_hw_o
-  `endif // SCR1_DBG_EN
-`endif // SCR1_TDU_EN
-                                                        );
+      | exu2hdu_ibrkpt_hw_o
+  `endif
+`endif
+       );
+
+// ���������� �� MEM �� ������� �� ����������� exu_queue
+assign exu_exc_req =
+       mem2exu_exc_i
+     | (exu_local_exc_req & ~exu_order_block);
+
+`else // SCR1_MEM_STAGE_EN
+
+assign exu_exc_req =
+       exu_queue_vd
+     & (exu_queue.exc_req
+      | lsu_exc_req
+      | csr2exu_rw_exc_i
+`ifndef SCR1_RVC_EXT
+      | jb_misalign
+`endif
+`ifdef SCR1_TDU_EN
+  `ifdef SCR1_DBG_EN
+      | exu2hdu_ibrkpt_hw_o
+  `endif
+`endif
+       );
+
+`endif // SCR1_MEM_STAGE_EN
 
 // EXU exception request register
 //------------------------------------------------------------------------------
@@ -569,19 +680,38 @@ assign exu_exc_req_next = hdu2exu_dbg_halt2run_i ? 1'b0 : exu_exc_req;
 
 always_comb begin
     case (1'b1)
+
+`ifdef SCR1_MEM_STAGE_EN
+        lsu_exc_req:
+            exc_code = lsu_exc_code;
+`endif
+
 `ifdef SCR1_TDU_EN
   `ifdef SCR1_DBG_EN
-        exu2hdu_ibrkpt_hw_o: exc_code = SCR1_EXC_CODE_BREAKPOINT;
-  `endif // SCR1_DBG_EN
-`endif // SCR1_TDU_EN
-        exu_queue.exc_req  : exc_code = exu_queue.exc_code;
-        lsu_exc_req        : exc_code = lsu_exc_code;
-        csr2exu_rw_exc_i   : exc_code = SCR1_EXC_CODE_ILLEGAL_INSTR;
+        exu2hdu_ibrkpt_hw_o:
+            exc_code = SCR1_EXC_CODE_BREAKPOINT;
+  `endif
+`endif
+
+        exu_queue.exc_req:
+            exc_code = exu_queue.exc_code;
+
+`ifndef SCR1_MEM_STAGE_EN
+        lsu_exc_req:
+            exc_code = lsu_exc_code;
+`endif
+
+        csr2exu_rw_exc_i:
+            exc_code = SCR1_EXC_CODE_ILLEGAL_INSTR;
+
 `ifndef SCR1_RVC_EXT
-        jb_misalign        : exc_code = SCR1_EXC_CODE_INSTR_MISALIGN;
-`endif // ~SCR1_RVC_EXT
-        default            : exc_code = SCR1_EXC_CODE_ECALL_M;
-    endcase // 1'b1
+        jb_misalign:
+            exc_code = SCR1_EXC_CODE_INSTR_MISALIGN;
+`endif
+
+        default:
+            exc_code = SCR1_EXC_CODE_ECALL_M;
+    endcase
 end
 
 // Exception trap value multiplexer
@@ -617,7 +747,13 @@ always_comb begin
         SCR1_EXC_CODE_BREAKPOINT: begin
             case (1'b1)
                 tdu2exu_ibrkpt_exc_req_i: exc_trap_val = pc_curr_ff;
-                tdu2lsu_dbrkpt_exc_req_i: exc_trap_val = ialu_addr_res;
+                tdu2lsu_dbrkpt_exc_req_i: begin
+                `ifdef SCR1_MEM_STAGE_EN
+                  exc_trap_val = mem2exu_addr_i;
+                `else
+                  exc_trap_val = ialu_addr_res;
+                `endif
+end
                 default                 : exc_trap_val = '0;
             endcase
         end
@@ -625,7 +761,13 @@ always_comb begin
         SCR1_EXC_CODE_LD_ADDR_MISALIGN,
         SCR1_EXC_CODE_LD_ACCESS_FAULT,
         SCR1_EXC_CODE_ST_ADDR_MISALIGN,
-        SCR1_EXC_CODE_ST_ACCESS_FAULT   : exc_trap_val = ialu_addr_res;
+        SCR1_EXC_CODE_ST_ACCESS_FAULT: begin
+`ifdef SCR1_MEM_STAGE_EN
+    exc_trap_val = mem2exu_addr_i;
+`else
+    exc_trap_val = ialu_addr_res;
+`endif
+end
         default                         : exc_trap_val = '0;
     endcase // exc_code
 end
@@ -646,6 +788,14 @@ end
 
 assign wfi_halt_cond = ~csr2exu_ip_ie_i
                      & ((exu_queue_vd & exu_queue.wfi_req) | wfi_run_start_ff)
+`ifdef SCR1_MEM_STAGE_EN
+                     & ~exu_order_block
+`endif
+`ifdef SCR1_DBG_EN
+                     & ~hdu2exu_no_commit_i
+                     & ~hdu2exu_dmode_sstep_en_i
+                     & ~hdu2exu_dbg_run2halt_i
+`endif
 `ifdef SCR1_DBG_EN
                      & ~hdu2exu_no_commit_i & ~hdu2exu_dmode_sstep_en_i & ~hdu2exu_dbg_run2halt_i
 `endif // SCR1_DBG_EN
@@ -664,10 +814,9 @@ assign wfi_run_req   = wfi_halted_ff  & (csr2exu_ip_ie_i
 //------------------------------------------------------------------------------
 
 `ifndef SCR1_CLKCTRL_EN
-// BUG-3 FIX [EXU-WFI-SENSITIVITY-1]: Standardized sensitivity list.
-always_ff @(posedge clk or negedge rst_n) begin
+always_ff @(negedge rst_n, posedge clk) begin
 `else // SCR1_CLKCTRL_EN
-always_ff @(posedge clk_alw_on or negedge rst_n) begin
+always_ff @(negedge rst_n, posedge clk_alw_on) begin
 `endif // SCR1_CLKCTRL_EN
     if (~rst_n) begin
         wfi_run_start_ff <= 1'b0;
@@ -684,10 +833,9 @@ assign wfi_run_start_next = wfi_halted_ff & csr2exu_ip_ie_i & ~exu2csr_take_irq_
 assign wfi_halted_upd = wfi_halt_req | wfi_run_req;
 
 `ifndef SCR1_CLKCTRL_EN
-// BUG-3 FIX [EXU-WFI-SENSITIVITY-2]: Standardized sensitivity list.
-always_ff @(posedge clk or negedge rst_n) begin
+always_ff @(negedge rst_n, posedge clk) begin
 `else // SCR1_CLKCTRL_EN
-always_ff @(posedge clk_alw_on or negedge rst_n) begin
+always_ff @(negedge rst_n, posedge clk_alw_on) begin
 `endif // SCR1_CLKCTRL_EN
     if (~rst_n) begin
         wfi_halted_ff <= 1'b0;
@@ -734,17 +882,35 @@ assign init_pc = ~init_pc_v[3] & init_pc_v[2];
 // Current PC register
 //------------------------------------------------------------------------------
 
+`ifdef SCR1_MEM_STAGE_EN
+
+assign pc_curr_upd =
+       (exu_pc_advance
+      | exu2csr_take_irq_o
+      | exu2csr_take_exc_o
+`ifdef SCR1_DBG_EN
+      | dbg_run_start_npbuf
+`endif
+       )
+`ifdef SCR1_DBG_EN
+     & ~hdu2exu_pc_advmt_dsbl_i
+     & ~hdu2exu_no_commit_i
+`endif
+       ;
+
+`else
+
+// ������ ��������� ��� ���������
 assign pc_curr_upd = ((exu2pipe_instret_o | exu2csr_take_irq_o
 `ifdef SCR1_DBG_EN
-                   | dbg_run_start_npbuf) & ( ~hdu2exu_pc_advmt_dsbl_i
-                                            & ~hdu2exu_no_commit_i
-`endif // SCR1_DBG_EN
+                   | dbg_run_start_npbuf) & (~hdu2exu_pc_advmt_dsbl_i
+                                           & ~hdu2exu_no_commit_i
+`endif
                    ));
 
-// BUG-3 FIX [EXU-PC-SENSITIVITY]: Standardized sensitivity list to
-// @(posedge clk or negedge rst_n). Original @(negedge rst_n, posedge clk)
-// is non-standard and may cause FPGA timing issues.
-always_ff @(posedge clk or negedge rst_n) begin
+`endif
+
+always_ff @(negedge rst_n, posedge clk) begin
     if (~rst_n) begin
         pc_curr_ff <= SCR1_RST_VECTOR;
     end else if (pc_curr_upd) begin
@@ -758,41 +924,19 @@ assign inc_pc = pc_curr_ff + (exu_queue.instr_rvc ? `SCR1_XLEN'd2 : `SCR1_XLEN'd
 assign inc_pc = pc_curr_ff + `SCR1_XLEN'd4;
 `endif // ~SCR1_RVC_EXT
 
-// FIX #4-v15 [EXU-PC-NEXT]: Standard pc_curr_next without jb_taken shortcut.
-// v14 Proposal 1A (jb_taken ? jb_new_pc) was reverted because it relied on
-// Proposal 1B's conditional flush being safe. The conditional flush caused
-// wrong-path instructions already in the IFU queue to survive for correctly-
-// predicted taken aligned 32-bit branches (e.g., in loops where IFU had
-// speculatively fetched instructions beyond the branch). These stale
-// instructions were then executed, corrupting register state.
-// With unconditional FIX #4 flush, exu2ifu_pc_new_req_o always fires for
-// correctly-predicted taken branches, so pc_curr_next = exu2ifu_pc_new_o.
-// v21 FIX [EXU-PC-SKIP]: with the zero-bubble flush-skip active the redirect
-// does NOT fire, yet the fetch stream IS at the branch target (it was
-// steered). pc_curr must follow the target, not the fall-through — otherwise
-// the next instruction executes with a wrong PC: its own jump target, the
-// trap return PC and the BHT training index all corrupt.
-`ifdef SCR1_BPU_EN
-logic bpu_flush_skip;
-// v21: JALR no longer excluded. The (exu_bpu_target_ff == jb_new_pc) compare
-// is the real safety guard: a RAS-predicted return whose predicted target
-// equals the resolved target needs no redirect, exactly like any other
-// correctly predicted taken branch. This makes correctly predicted returns
-// zero-bubble (dhrystone/coremark list processing is return-heavy).
-assign bpu_flush_skip = exu_queue_vd & jb_taken
-                        & exu_bpu_vld_ff & exu_bpu_pred_ff
-                        & (exu_bpu_steer_bypass_ff | exu_bpu_str_ff)
-                        & (exu_bpu_target_ff == jb_new_pc);
-`else // ~SCR1_BPU_EN
-logic bpu_flush_skip;
-assign bpu_flush_skip = 1'b0;
-`endif // SCR1_BPU_EN
-
+`ifdef SCR1_EARLY_BRANCH
 assign pc_curr_next = exu2ifu_pc_new_req_o        ? exu2ifu_pc_new_o
-                    : bpu_flush_skip              ? jb_new_pc
-                    : (inc_pc[6] ^ pc_curr_ff[6]) ? inc_pc
-                                                  : {pc_curr_ff[`SCR1_XLEN-1:6], inc_pc[5:0]};
-
+                     : (exu_queue_vd & jb_taken)   ? jb_new_pc
+                     : (inc_pc[6] ^ pc_curr_ff[6]) ? inc_pc
+                                                   : {pc_curr_ff[`SCR1_XLEN-1:6], inc_pc[5:0]};
+`else // ~SCR1_EARLY_BRANCH
+assign pc_curr_next = exu2ifu_pc_new_req_o        ? exu2ifu_pc_new_o
+`ifdef SCR1_BPU_EN
+                     : bpu_flush_skip              ? jb_new_pc
+`endif
+                     : (inc_pc[6] ^ pc_curr_ff[6]) ? inc_pc
+                                                   : {pc_curr_ff[`SCR1_XLEN-1:6], inc_pc[5:0]};
+`endif // SCR1_EARLY_BRANCH
 // New PC multiplexer
 //------------------------------------------------------------------------------
 
@@ -808,43 +952,19 @@ always_comb begin
         wfi_run_start_ff    : exu2ifu_pc_new_o = pc_curr_ff;
         exu_queue.fencei_req: exu2ifu_pc_new_o = inc_pc;
 `ifdef SCR1_BPU_EN
-        bpu_mispredict       : exu2ifu_pc_new_o = jb_taken ? jb_new_pc : inc_pc;
+`ifndef SCR1_EARLY_BRANCH
+        // BPU-only mode: recover to the actual target or fall-through.
+        bpu_mispredict:
+            exu2ifu_pc_new_o = jb_taken ? jb_new_pc : inc_pc;
+`endif // ~SCR1_EARLY_BRANCH
 `endif // SCR1_BPU_EN
+`ifdef SCR1_EARLY_BRANCH
+        early_branch_mispredict:
+            exu2ifu_pc_new_o = branch_redirect_pc;
+`endif // SCR1_EARLY_BRANCH
         default             : exu2ifu_pc_new_o = ialu_addr_res & SCR1_JUMP_MASK;
     endcase
 end
-
-`ifdef SCR1_BPU_EN
-// BPU misprediction detection:
-//   1. Predicted taken, but branch/jump doesn't take (wrong direction)
-//   2. JALR not predicted by BPU (target depends on rs1, no RAS prediction)
-//   3. Jump/Branch taken but BPU didn't predict it
-logic bpu_mispredict;
-logic bpu_pred_taken_eff;
-// FIX #1 [BUG-EXU-BPU-TIMING]: Use latched BPU prediction (exu_bpu_pred_ff/vld_ff)
-// instead of live idu2exu_bpu_* inputs. The live inputs correspond to the NEXT
-// instruction from IDU, not the one currently executing in exu_queue.
-assign bpu_pred_taken_eff = exu_bpu_vld_ff & exu_bpu_pred_ff;
-// OPTIMIZATION: JALR is only mispredicted if BPU didn't predict it taken.
-// With RAS, BPU can correctly predict JALR returns (rs1=ra, rd=x0).
-// Previously ALL JALR were flagged as misprediction unconditionally.
-assign bpu_mispredict = exu_queue_vd & (
-    // Predicted taken but actually not taken
-    (bpu_pred_taken_eff & ~jb_taken & (exu_queue.branch_req | exu_queue.jump_req))
-    // JALR: mispredict only if BPU didn't predict it
-    | (exu_queue.jump_req & (exu_queue.sum2_op == SCR1_SUM2_OP_REG_IMM)
-       & ~bpu_pred_taken_eff)
-    // Taken but BPU didn't predict it
-    | (jb_taken & ~bpu_pred_taken_eff & (exu_queue.branch_req | exu_queue.jump_req))
-);
-`endif // SCR1_BPU_EN
-
-// OPTIMIZATION: JALR instruction flag for conditional FIX #4 logic.
-// JALR always requires IFU queue flush because even if RAS correctly predicted
-// the direction, the actual computed target may differ from the RAS prediction.
-logic is_jalr_inst;
-assign is_jalr_inst = exu_queue.jump_req
-                        & (exu_queue.sum2_op == SCR1_SUM2_OP_REG_IMM);
 
 assign exu2ifu_pc_new_req_o = init_pc                                        // reset
                             | exu2csr_take_irq_o
@@ -859,80 +979,161 @@ assign exu2ifu_pc_new_req_o = init_pc                                        // 
 `ifdef SCR1_DBG_EN
                             | dbg_run_start_npbuf
 `endif // SCR1_DBG_EN
-                            | (exu_queue_vd & jb_taken
+`ifdef SCR1_EARLY_BRANCH
+                            | (exu_queue_vd
+                               & exu_queue.jump_req
 `ifdef SCR1_BPU_EN
-// FIX #4 [BUG-EXU-FLUSH-CORRECT-PRED] + v21 [EXU-FLUSH-SKIP]: a correctly
-// predicted taken non-JALR branch whose fetch was steered (queue behind it is
-// clean) needs NO redirect — the fetch stream is already at the target.
-// Skipping the flush makes the branch zero-bubble.
-                              & exu_bpu_vld_ff
-                              & exu_bpu_pred_ff
-                              & ~bpu_flush_skip
+                               & ~bpu_flush_skip
 `endif // SCR1_BPU_EN
-                             )
+`ifdef SCR1_MEM_STAGE_EN
+                               & ~exu_order_block
+`endif
+                              )
+                            | (branch_redirect_req
+`ifdef SCR1_MEM_STAGE_EN
+                               & ~exu_order_block
+`endif
+                              );
+`else
 `ifdef SCR1_BPU_EN
-                            | bpu_mispredict
+                            // Correctly predicted taken branch/jump: flush any
+                            // younger sequential instruction already queued.
+                            | (exu_queue_vd
+                               & jb_taken
+                               & exu_bpu_vld_ff
+`ifdef SCR1_MEM_STAGE_EN
+                               & ~exu_order_block
+`endif
+                              )
+
+                            // Wrong prediction, or JALR which is not predicted.
+                            | (bpu_mispredict
+`ifdef SCR1_MEM_STAGE_EN
+                               & ~exu_order_block
+`endif
+                              );
+`else // ~SCR1_BPU_EN
+                            | (exu_queue_vd
+                               & jb_taken
+`ifdef SCR1_MEM_STAGE_EN
+                               & ~exu_order_block
+`endif
+                              );
 `endif // SCR1_BPU_EN
-                            ;
+`endif // SCR1_EARLY_BRANCH
 
 // Jump/branch signals
 assign branch_taken = exu_queue.branch_req & ialu_cmp;
 assign jb_taken     = exu_queue.jump_req | branch_taken;
 assign jb_new_pc    = ialu_addr_res & SCR1_JUMP_MASK;
 
+
+`ifdef SCR1_BPU_EN
+assign bpu_flush_skip = exu_queue_vd & jb_taken
+                         & exu_bpu_vld_ff & exu_bpu_pred_ff
+                         & (exu_bpu_steer_bypass_ff | exu_bpu_str_ff)
+                         & (exu_bpu_target_ff == jb_new_pc);
+`endif // SCR1_BPU_EN
+
+`ifdef SCR1_BPU_EN
+`ifndef SCR1_EARLY_BRANCH
+
+// Use prediction metadata latched together with the instruction in EXU.
+assign bpu_pred_taken_eff =
+       exu_bpu_vld_ff
+     & exu_bpu_pred_ff;
+
+// BPU-only misprediction detection:
+// 1. predicted taken, actually not taken;
+// 2. JALR is deliberately not predicted by this BPU;
+// 3. actually taken, but not predicted taken / no valid prediction.
+assign bpu_mispredict =
+       exu_queue_vd
+     & (
+          (bpu_pred_taken_eff
+           & ~jb_taken
+           & (exu_queue.branch_req | exu_queue.jump_req))
+
+        | (exu_queue.jump_req
+           & (exu_queue.sum2_op == SCR1_SUM2_OP_REG_IMM))
+
+        | (jb_taken
+           & ~bpu_pred_taken_eff
+           & (exu_queue.branch_req | exu_queue.jump_req))
+       );
+
+`endif // ~SCR1_EARLY_BRANCH
+
+`ifdef SCR1_MEM_STAGE_EN
+assign bpu_commit_pulse = exu_queue_vd & exu_stage_rdy;
+`else
+assign bpu_commit_pulse = exu_queue_vd & exu_rdy;
+`endif
+
+assign bpu_ctrl_commit =
+       bpu_commit_pulse
+     & (exu_queue.branch_req | exu_queue.jump_req);
+
+assign exu2ifu_bpu_train_vld_o =
+       bpu_ctrl_commit
+     & (exu_queue.branch_req
+        | (exu_queue.jump_req
+           & (exu_queue.sum2_op != SCR1_SUM2_OP_REG_IMM)));
+
+assign exu2ifu_bpu_train_pc_o     = pc_curr_ff;
+assign exu2ifu_bpu_train_taken_o  = jb_taken;
+assign exu2ifu_bpu_train_target_o = jb_new_pc;
+
+assign exu2ifu_bpu_ras_push_o =
+       bpu_ctrl_commit
+     & exu_queue.jump_req
+     & (exu_queue.rd_addr == 5'd1);
+assign exu2ifu_bpu_ras_push_addr_o = inc_pc;
+
+assign exu2ifu_bpu_ras_is_return_o =
+       bpu_ctrl_commit
+     & exu_queue.jump_req
+`ifdef SCR1_BPU_EN
+                               & ~bpu_flush_skip
+`endif // SCR1_BPU_EN
+     & (exu_queue.sum2_op == SCR1_SUM2_OP_REG_IMM)
+     & (exu_queue.rs1_addr == 5'd1)
+     & (exu_queue.rd_addr == 5'd0);
+
+assign exu2ifu_bpu_flush_o =
+       bpu_commit_pulse & exu_queue.fencei_req;
+
+`endif // SCR1_BPU_EN
+
+`ifdef SCR1_EARLY_BRANCH
+// Verify the branch decision made earlier in IDU.
+assign early_branch_mispredict = exu_queue_vd
+                               & exu_queue.branch_req
+                               & exu_queue.early_branch_valid
+                               & (branch_taken != exu_queue.early_branch_taken);
+
+// Redirect if IDU did not resolve a taken branch, or if EXU detects a mismatch.
+assign branch_redirect_req = exu_queue_vd
+                           & exu_queue.branch_req
+                           & ((~exu_queue.early_branch_valid & branch_taken)
+                              | early_branch_mispredict);
+
+// Use the actual EXU result for recovery.
+assign branch_redirect_pc = branch_taken ? jb_new_pc : inc_pc;
+`endif // SCR1_EARLY_BRANCH
+
 // PC to be loaded on MRET from interrupt trap
 assign exu2csr_pc_next_o  = ~exu_queue_vd ? pc_curr_ff
                           : jb_taken      ? jb_new_pc
                                           : inc_pc;
+`ifdef SCR1_MEM_STAGE_EN
+assign exu2pipe_pc_curr_o =
+    lsu_exc_req
+        ? mem2exu_pc_i
+        : pc_curr_ff;
+`else
 assign exu2pipe_pc_curr_o = pc_curr_ff;
-
-`ifdef SCR1_BPU_EN
-//------------------------------------------------------------------------------
-// BPU training outputs
-//------------------------------------------------------------------------------
-// FIX PR-1 [EXU-JALR-TRAIN]: Do not train BHT on JALR. JALR has a register-
-// dependent target that BPU cannot predict. Training JALR corrupts BHT entries
-// that may alias with conditional branches at the same index, causing false
-// mispredictions. JALR is identified by jump_req=1 and sum2_op=REG_IMM.
-assign exu2ifu_bpu_train_vld_o   = exu_queue_vd & exu_rdy
-                                  & (exu_queue.branch_req
-                                    | (exu_queue.jump_req
-                                       & (exu_queue.sum2_op != SCR1_SUM2_OP_REG_IMM)));
-assign exu2ifu_bpu_train_pc_o    = pc_curr_ff;
-assign exu2ifu_bpu_train_taken_o = jb_taken;
-
-//------------------------------------------------------------------------------
-// OPTIMIZATION: RAS training outputs (push/pop at commit time)
-//------------------------------------------------------------------------------
-// OPTIMIZATION: RAS push — call instruction detection.
-// Any jump (JAL, JALR, C.JAL, C.JALR) that writes to ra (x1) is a call.
-// IDU decodes all RVC jumps into their 32-bit equivalents, setting rd_addr.
-//   C.JAL  → decoded as JAL with rd=x1  → rd_addr = 1
-//   C.JALR → decoded as JALR with rd=x1 → rd_addr = 1
-//   JAL rd=x1 → rd_addr = 1
-//   JALR rd=x1 → rd_addr = 1
-// Simpler and more correct than checking raw instruction bits.
-logic exu_is_call;
-assign exu_is_call = exu_queue_vd & exu_rdy & exu_queue.jump_req
-                       & (exu_queue.rd_addr == 5'd1);
-
-assign exu2ifu_bpu_ras_push_o      = exu_is_call;
-assign exu2ifu_bpu_ras_push_addr_o = inc_pc;  // PC+2 for RVC, PC+4 for RVI
-
-// OPTIMIZATION: RAS pop — return instruction detection.
-// A return is JALR (or C.JR decoded as JALR) with rs1=ra(x1) and rd=x0.
-// IDU decodes C.JR as JALR with rd=x0, so rd_addr=0 covers both 32-bit and RVC.
-//   JALR rs1=ra rd=x0 → rd_addr=0, rs1_addr=1, sum2_op=REG_IMM
-//   C.JR rs1=ra        → decoded as JALR rd=x0, same field mapping
-logic exu_is_return;
-assign exu_is_return = exu_queue_vd & exu_rdy
-    & exu_queue.jump_req
-    & (exu_queue.sum2_op == SCR1_SUM2_OP_REG_IMM)
-    & (exu_queue.rs1_addr == 5'd1)
-    & (exu_queue.rd_addr == 5'd0);
-
-assign exu2ifu_bpu_ras_is_return_o = exu_is_return;
-`endif // SCR1_BPU_EN
+`endif
 
 //------------------------------------------------------------------------------
 // Load/Store Unit (LSU)
@@ -945,7 +1146,245 @@ assign exu2ifu_bpu_ras_is_return_o = exu_is_return;
  //
 //------------------------------------------------------------------------------
 
-assign lsu_req  = ((exu_queue.lsu_cmd != SCR1_LSU_CMD_NONE) & exu_queue_vd);
+`ifdef SCR1_MEM_STAGE_EN
+
+assign lsu_req =
+       (exu_queue.lsu_cmd != SCR1_LSU_CMD_NONE)
+     & exu_queue_vd
+     & ~exu_order_block;
+
+`else
+
+assign lsu_req =
+       (exu_queue.lsu_cmd != SCR1_LSU_CMD_NONE)
+     & exu_queue_vd;
+
+`endif
+
+`ifdef SCR1_MEM_STAGE_EN
+
+// Send the memory instruction to MEM only when MEM is empty.
+// Because EXU keeps exu_queue valid until done, this becomes
+// a one-cycle launch pulse.
+assign lsu_load_req =
+       (exu_queue.lsu_cmd == SCR1_LSU_CMD_LB )
+     | (exu_queue.lsu_cmd == SCR1_LSU_CMD_LBU)
+     | (exu_queue.lsu_cmd == SCR1_LSU_CMD_LH )
+     | (exu_queue.lsu_cmd == SCR1_LSU_CMD_LHU)
+     | (exu_queue.lsu_cmd == SCR1_LSU_CMD_LW );
+
+assign exu2mem_req_o = mem_accept;
+
+assign load_raw_hazard =
+       mem_pending
+     & mem2exu_rd_w_req_i
+     & (mem2exu_rd_addr_i != '0)
+     & exu_queue_vd
+     & (
+          (
+            idu2exu_use_rs1_ff
+            & (exu_queue.rs1_addr[`SCR1_MPRF_AWIDTH-1:0]
+               == mem2exu_rd_addr_i)
+          )
+        | (
+            idu2exu_use_rs2_ff
+            & (exu_queue.rs2_addr[`SCR1_MPRF_AWIDTH-1:0]
+               == mem2exu_rd_addr_i)
+          )
+       );
+
+assign wb_raw_hazard =
+       wb_vd_ff
+     & (wb_rd_addr_ff != '0)
+     & exu_queue_vd
+     & (
+          (
+            idu2exu_use_rs1_ff
+            & (exu_queue.rs1_addr[`SCR1_MPRF_AWIDTH-1:0]
+               == wb_rd_addr_ff)
+          )
+        | (
+            idu2exu_use_rs2_ff
+            & (exu_queue.rs2_addr[`SCR1_MPRF_AWIDTH-1:0]
+               == wb_rd_addr_ff)
+          )
+       );
+
+// For now buffer only simple instructions without architectural
+// side effects other than MPRF writeback.
+assign wb_bufferable =
+       exu_queue_vd
+     & ~lsu_req
+     & ~load_raw_hazard
+     & ~wb_raw_hazard
+     & ~exu_local_exc_req
+     & (exu_queue.csr_cmd == SCR1_CSR_CMD_NONE)
+     & ~exu_queue.jump_req
+     & ~exu_queue.branch_req
+     & ~exu_queue.mret_req
+     & ~exu_queue.fencei_req
+     & ~exu_queue.wfi_req
+     & (
+          (exu_queue.rd_wb_sel == SCR1_RD_WB_IALU)
+        | (exu_queue.rd_wb_sel == SCR1_RD_WB_SUM2)
+        | (exu_queue.rd_wb_sel == SCR1_RD_WB_IMM)
+       );
+
+always_comb begin
+    case (exu_queue.rd_wb_sel)
+        SCR1_RD_WB_SUM2:
+            wb_push_data = ialu_addr_res;
+
+        SCR1_RD_WB_IMM:
+            wb_push_data = exu_queue.imm;
+
+        default:
+            wb_push_data = ialu_main_res;
+    endcase
+end
+
+assign wb_push =
+       mem_pending
+     & wb_bufferable
+     & exu_rdy
+     & ~wb_vd_ff;
+
+assign wb_commit =
+       wb_vd_ff
+     & ~mem_pending
+`ifdef SCR1_DBG_EN
+     & ~hdu2exu_no_commit_i
+`endif
+       ;
+
+assign wb_retire = wb_commit;
+
+always_ff @(posedge clk, negedge rst_n) begin
+    if (~rst_n) begin
+        wb_vd_ff      <= 1'b0;
+        wb_rd_addr_ff <= '0;
+        wb_rd_data_ff <= '0;
+        wb_pc_ff      <= '0;
+    end else begin
+        // Older memory instruction faulted:
+        // younger buffered result must disappear.
+        if (mem2exu_exc_i) begin
+            wb_vd_ff <= 1'b0;
+
+        end else if (wb_commit) begin
+            // Result has been architecturally committed.
+            wb_vd_ff <= 1'b0;
+
+        end else if (wb_push) begin
+            wb_vd_ff      <= 1'b1;
+            wb_rd_addr_ff <=
+                `SCR1_MPRF_AWIDTH'(exu_queue.rd_addr);
+            wb_rd_data_ff <= wb_push_data;
+            wb_pc_ff      <= pc_curr_ff;
+        end
+    end
+end
+
+assign mem_retire =
+       mem2exu_done_i;
+
+assign exu_local_retire =
+       exu_queue_vd
+     & ~lsu_req
+     & exu_commit;
+
+assign exu2mem_rd_addr_o =
+    `SCR1_MPRF_AWIDTH'(exu_queue.rd_addr);
+
+assign exu2mprf_rd_addr_o =
+    load_wb_req
+        ? mem2exu_rd_addr_i
+        : wb_commit
+            ? wb_rd_addr_ff
+            : `SCR1_MPRF_AWIDTH'(exu_queue.rd_addr);
+
+assign load_wb_req =
+     mem2exu_done_i
+     & mem2exu_rd_w_req_i
+     & ~mem2exu_exc_i;
+
+assign exu2mem_pc_o       = pc_curr_ff;
+
+assign exu_pc_advance =
+       mem_accept
+     | wb_push
+     | exu_local_retire;
+
+assign exu2mem_rd_w_req_o = lsu_load_req & exu_queue_vd;
+
+assign exu2mem_lsu_cmd_o = exu_queue.lsu_cmd;
+assign exu2mem_addr_o    = ialu_addr_res;
+assign exu2mem_sdata_o   = mprf2exu_rs2_data_i;
+
+// Preserve the old EXU logic by making MEM look like the old LSU
+assign lsu_rdy      = mem2exu_done_i;
+assign lsu_l_data   = mem2exu_ldata_i;
+assign lsu_exc_req  = mem2exu_exc_i;
+assign lsu_exc_code = mem2exu_exc_code_i;
+
+// EXU no longer owns DMEM in this configuration
+assign exu2dmem_req_o   = 1'b0;
+assign exu2dmem_cmd_o   = SCR1_MEM_CMD_RD;
+assign exu2dmem_width_o = SCR1_MEM_WIDTH_WORD;
+assign exu2dmem_addr_o  = '0;
+assign exu2dmem_wdata_o = '0;
+
+assign mem_pending = ~mem2exu_rdy_i;
+
+assign exu_order_block =
+       mem_pending
+     | wb_vd_ff;
+
+assign mem_accept =
+       lsu_req
+     & mem2exu_rdy_i;
+
+assign exu_commit =
+       exu_rdy
+     & ~mem_pending
+     & ~wb_vd_ff;
+
+always_comb begin
+    case (1'b1)
+        lsu_req: begin
+            exu_stage_rdy = mem2exu_rdy_i;
+        end
+
+`ifdef SCR1_RVM_EXT
+        ialu_vd: begin
+            exu_stage_rdy =
+                   wb_push
+                 | exu_commit;
+        end
+`endif
+
+        csr2exu_mstatus_mie_up_i: begin
+            exu_stage_rdy = 1'b0;
+        end
+
+        default: begin
+            exu_stage_rdy =
+                   wb_push
+                 | exu_commit;
+        end
+    endcase
+end
+
+
+`ifdef SCR1_TDU_EN
+// Real data monitor now comes from MEM.
+// This old EXU output will not be connected in pipe_top.
+assign lsu2tdu_dmon_o = '0;
+`endif
+
+`else // SCR1_MEM_STAGE_EN
+assign exu2mprf_rd_addr_o =
+    `SCR1_MPRF_AWIDTH'(exu_queue.rd_addr);
 
 scr1_pipe_lsu i_lsu(
     .rst_n                      (rst_n                   ),
@@ -979,6 +1418,10 @@ scr1_pipe_lsu i_lsu(
     .dmem2lsu_resp_i            (dmem2exu_resp_i         )        // DMEM response
 );
 
+
+`endif // SCR1_MEM_STAGE_EN
+
+
 //------------------------------------------------------------------------------
 // EXU status logic
 //------------------------------------------------------------------------------
@@ -996,11 +1439,49 @@ always_comb begin
 end
 
 assign exu2pipe_init_pc_o       = init_pc;
-assign exu2idu_rdy_o            = exu_rdy & ~exu_queue_barrier;
+`ifdef SCR1_MEM_STAGE_EN
+assign exu2idu_rdy_o =
+       exu_stage_rdy
+     & ~exu_queue_barrier
+     & ~mem2exu_exc_i
+     & ~irq_drain_req;
+`else
+assign exu2idu_rdy_o =
+       exu_rdy
+     & ~exu_queue_barrier;
+`endif
 assign exu2pipe_exu_busy_o      = exu_queue_vd & ~exu_rdy;
-assign exu2pipe_instret_o       = exu_queue_vd & exu_rdy;
+`ifdef SCR1_MEM_STAGE_EN
+
+assign exu2pipe_instret_o =
+       mem_retire
+     | wb_retire
+     | exu_local_retire;
+
+`else
+
+assign exu2pipe_instret_o =
+       exu_queue_vd
+     & exu_rdy;
+
+`endif // SCR1_MEM_STAGE_EN
 `ifndef SCR1_CSR_REDUCED_CNT
-assign exu2csr_instret_no_exc_o = exu2pipe_instret_o & ~exu_exc_req;
+
+`ifdef SCR1_MEM_STAGE_EN
+
+assign exu2csr_instret_no_exc_o =
+       (exu_local_retire & ~exu_exc_req)
+     | (mem_retire       & ~mem2exu_exc_i)
+     | wb_retire;
+
+`else
+
+assign exu2csr_instret_no_exc_o =
+       exu2pipe_instret_o
+     & ~exu_exc_req;
+
+`endif // SCR1_MEM_STAGE_EN
+
 `endif // SCR1_CSR_REDUCED_CNT
 
 // Exceptions
@@ -1009,28 +1490,6 @@ assign exu2pipe_exc_req_o  = exu_queue_vd ? exu_exc_req : exu_exc_req_ff;
 `else // SCR1_DBG_EN
 assign exu2pipe_exc_req_o  = exu_exc_req;
 `endif // SCR1_DBG_EN
-
-// Proposal 3 [EXU-FENCEI-FLUSH]: Assert BPU flush on FENCE.I retirement.
-// FENCE.I requires the instruction cache (and BHT) to be flushed.
-// The flush is asserted one cycle after FENCE.I executes (when it drives
-// exu2ifu_pc_new_req_o), and clears on the next cycle. This ensures
-// the BHT is reset before IFU starts fetching the post-FENCE.I stream.
-`ifdef SCR1_BPU_EN
-logic fencei_flush_ff;
-logic fencei_flush_next;
-always_ff @(posedge clk, negedge rst_n) begin
-    if (~rst_n) begin
-        fencei_flush_ff <= 1'b0;
-    end else begin
-        fencei_flush_ff <= fencei_flush_next;
-    end
-end
-// Set when FENCE.I drives a new PC request; clear next cycle.
-assign fencei_flush_next = (exu_queue_vd & exu_queue.fencei_req) ? 1'b1
-                        : ~fencei_flush_ff            ? 1'b0
-                        : fencei_flush_ff;
-assign exu2ifu_bpu_flush_o = fencei_flush_ff;
-`endif // SCR1_BPU_EN
 
 // Breakpoints
 assign exu2pipe_brkpt_o    = exu_queue_vd & (exu_queue.exc_code == SCR1_EXC_CODE_BREAKPOINT);
@@ -1079,25 +1538,77 @@ assign exu2mprf_rs2_addr_o = mprf_rs2_req ? mprf_rs2_addr[`SCR1_MPRF_AWIDTH-1:0]
 
 // Write back stage
 //------------------------------------------------------------------------------
+`ifdef SCR1_MEM_STAGE_EN
 
-assign exu2mprf_w_req_o   = (exu_queue.rd_wb_sel != SCR1_RD_WB_NONE) & exu_queue_vd & ~exu_exc_req
+always_comb begin
+    if (load_wb_req) begin
+        exu2mprf_w_req_o =
+               load_wb_req
 `ifdef SCR1_DBG_EN
-                          & ~hdu2exu_no_commit_i
-`endif // SCR1_DBG_EN
-                          & ((exu_queue.rd_wb_sel == SCR1_RD_WB_CSR) ? csr_access_init : exu_rdy);
+             & ~hdu2exu_no_commit_i
+`endif
+             ;
 
-assign exu2mprf_rd_addr_o = `SCR1_MPRF_AWIDTH'(exu_queue.rd_addr);
+    end else if (wb_commit) begin
+        exu2mprf_w_req_o = 1'b1;
+
+    end else begin
+        exu2mprf_w_req_o =
+               (exu_queue.rd_wb_sel != SCR1_RD_WB_NONE)
+             & exu_queue_vd
+             & ~exu_exc_req
+             & ~mem_pending
+             & ~wb_vd_ff
+`ifdef SCR1_DBG_EN
+             & ~hdu2exu_no_commit_i
+`endif
+             & ((exu_queue.rd_wb_sel == SCR1_RD_WB_CSR)
+                    ? csr_access_init
+                    : exu_rdy);
+    end
+end
+
+`else
+
+assign exu2mprf_w_req_o =
+       (exu_queue.rd_wb_sel != SCR1_RD_WB_NONE)
+     & exu_queue_vd
+     & ~exu_exc_req
+`ifdef SCR1_DBG_EN
+     & ~hdu2exu_no_commit_i
+`endif
+     & ((exu_queue.rd_wb_sel == SCR1_RD_WB_CSR)
+            ? csr_access_init
+            : exu_rdy);
+
+`endif
+
+// assign exu2mprf_rd_addr_o = `SCR1_MPRF_AWIDTH'(exu_queue.rd_addr);
 
 // MRPF RD data multiplexer
 always_comb begin
-    case (exu_queue.rd_wb_sel)
-        SCR1_RD_WB_SUM2  : exu2mprf_rd_data_o = ialu_addr_res;
-        SCR1_RD_WB_IMM   : exu2mprf_rd_data_o = exu_queue.imm;
-        SCR1_RD_WB_INC_PC: exu2mprf_rd_data_o = inc_pc;
-        SCR1_RD_WB_LSU   : exu2mprf_rd_data_o = lsu_l_data;
-        SCR1_RD_WB_CSR   : exu2mprf_rd_data_o = csr2exu_r_data_i;
-        default          : exu2mprf_rd_data_o = ialu_main_res;
-    endcase
+`ifdef SCR1_MEM_STAGE_EN
+    if (load_wb_req) begin
+        exu2mprf_rd_data_o = mem2exu_ldata_i;
+
+    end else if (wb_commit) begin
+        exu2mprf_rd_data_o = wb_rd_data_ff;
+
+    end else begin
+`endif
+
+        case (exu_queue.rd_wb_sel)
+            SCR1_RD_WB_SUM2  : exu2mprf_rd_data_o = ialu_addr_res;
+            SCR1_RD_WB_IMM   : exu2mprf_rd_data_o = exu_queue.imm;
+            SCR1_RD_WB_INC_PC: exu2mprf_rd_data_o = inc_pc;
+            SCR1_RD_WB_LSU   : exu2mprf_rd_data_o = lsu_l_data;
+            SCR1_RD_WB_CSR   : exu2mprf_rd_data_o = csr2exu_r_data_i;
+            default          : exu2mprf_rd_data_o = ialu_main_res;
+        endcase
+
+`ifdef SCR1_MEM_STAGE_EN
+    end
+`endif
 end
 
 //------------------------------------------------------------------------------
@@ -1119,9 +1630,12 @@ end
 // CSR write/read request signals calculation
 always_comb begin
     if (~exu_queue_vd
+`ifdef SCR1_MEM_STAGE_EN
+       | exu_order_block
+`endif
 `ifdef SCR1_TDU_EN
        | tdu2exu_ibrkpt_exc_req_i
-`endif // SCR1_TDU_EN
+`endif
     ) begin
         exu2csr_r_req_o = 1'b0;
         exu2csr_w_req_o = 1'b0;
@@ -1181,6 +1695,32 @@ assign exu2csr_exc_code_o = exc_code;
 assign exu2csr_trap_val_o = exc_trap_val;
 
 // Interrupts signals
+`ifdef SCR1_MEM_STAGE_EN
+
+// Qualify the interrupt request independently of EXU ready. This is the timing
+// cut: irq_drain_req has no dependency on exu_rdy, ialu_rdy or the MDU/DIV
+// datapath.
+assign irq_drain_req = csr2exu_irq_i
+`ifdef SCR1_DBG_EN
+                     & ~hdu2exu_irq_dsbl_i
+                     & ~hdu2exu_dbg_halted_i
+`endif // SCR1_DBG_EN
+`ifdef SCR1_CLKCTRL_EN
+                     & clk_pipe_en
+`endif // SCR1_CLKCTRL_EN
+                     ;
+
+// Precise interrupt by pipeline drain. irq_drain_req blocks younger IDU
+// instructions. The current EXU instruction completes normally; IRQ is taken
+// only after the registered EXU valid bit is clear and MEM/WB contain no older
+// work. This removes the old path:
+// MDU/DIV -> ialu_rdy -> exu_rdy -> exu_busy -> take_irq -> IFU.
+assign exu2csr_take_irq_o = irq_drain_req
+                          & ~exu_queue_vd
+                          & ~exu_order_block;
+
+`else // !SCR1_MEM_STAGE_EN
+
 assign exu2csr_take_irq_o = csr2exu_irq_i & ~exu2pipe_exu_busy_o
 `ifdef SCR1_DBG_EN
                           & ~hdu2exu_irq_dsbl_i
@@ -1191,9 +1731,16 @@ assign exu2csr_take_irq_o = csr2exu_irq_i & ~exu2pipe_exu_busy_o
 `endif // SCR1_CLKCTRL_EN
                           ;
 
+`endif // SCR1_MEM_STAGE_EN
+
 // MRET signals
 // MRET instruction flag
-assign exu2csr_mret_instr_o  = exu_queue_vd & exu_queue.mret_req
+assign exu2csr_mret_instr_o =
+       exu_queue_vd
+     & exu_queue.mret_req
+`ifdef SCR1_MEM_STAGE_EN
+     & ~exu_order_block
+`endif
 `ifdef SCR1_TDU_EN
                              & ~tdu2exu_ibrkpt_exc_req_i
 `endif // SCR1_TDU_EN
@@ -1225,6 +1772,62 @@ end
 `endif // SCR1_TDU_EN
 
 
+// DBG_BPU_EARLY_TRACE_EXU
+`ifdef SCR1_TRGT_SIMULATION
+`ifdef SCR1_BPU_EN
+`ifdef SCR1_EARLY_BRANCH
+integer dbg_bpu_early_exu_cnt;
+logic   dbg_bpu_early_exu_resolve;
+
+`ifdef SCR1_MEM_STAGE_EN
+assign dbg_bpu_early_exu_resolve =
+       exu_queue_vd
+     & exu_stage_rdy
+     & ~exu_order_block
+     & (exu_queue.branch_req | exu_queue.jump_req);
+`else
+assign dbg_bpu_early_exu_resolve =
+       exu_queue_vd
+     & exu_rdy
+     & (exu_queue.branch_req | exu_queue.jump_req);
+`endif
+
+always_ff @(posedge clk, negedge rst_n) begin
+    if (~rst_n) begin
+        dbg_bpu_early_exu_cnt <= 0;
+    end else if (dbg_bpu_early_exu_cnt < 200
+                 && dbg_bpu_early_exu_resolve) begin
+        dbg_bpu_early_exu_cnt <= dbg_bpu_early_exu_cnt + 1;
+    end
+end
+`endif
+`endif
+`endif
+
+
+// DBG_BPU_EARLY_FOCUS_EXU
+`ifdef SCR1_TRGT_SIMULATION
+`ifdef SCR1_BPU_EN
+`ifdef SCR1_EARLY_BRANCH
+integer dbg_focus_exu_cnt;
+always_ff @(posedge clk, negedge rst_n) begin
+    if (~rst_n) begin
+        dbg_focus_exu_cnt <= 0;
+    end else if (dbg_focus_exu_cnt < 2000
+                 && exu_queue_vd
+                 && (exu_queue.branch_req | exu_queue.jump_req)
+                 && (
+                      early_branch_mispredict
+                      || branch_redirect_req
+                      || exu_bpu_vld_ff
+                    )) begin
+        dbg_focus_exu_cnt <= dbg_focus_exu_cnt + 1;
+    end
+end
+`endif
+`endif
+`endif
+
 `ifdef SCR1_TRGT_SIMULATION
 //------------------------------------------------------------------------------
 // Tracelog signals
@@ -1238,36 +1841,18 @@ assign update_pc_en = (init_pc | exu2pipe_instret_o | exu2csr_take_irq_o)
                     & ~hdu2exu_pc_advmt_dsbl_i & ~hdu2exu_no_commit_i
 `endif // SCR1_DBG_EN
                     ;
+`ifdef SCR1_EARLY_BRANCH
+assign update_pc    = exu2ifu_pc_new_req_o ? exu2ifu_pc_new_o
+                    : jb_taken             ? jb_new_pc
+                                           : inc_pc;
+`else // SCR1_EARLY_BRANCH
 assign update_pc    = exu2ifu_pc_new_req_o ? exu2ifu_pc_new_o : inc_pc;
+`endif // SCR1_EARLY_BRANCH
 
-// v17 DEBUG: Per-instruction retirement trace (selective)
-`ifdef SCR1_BPU_EN
-always_ff @(posedge clk) begin
-    if (exu_queue_vd & exu_rdy) begin
-        if (exu_queue.branch_req | exu_queue.jump_req) begin
-            $display("[EXU-DBG] BR/JMP: PC=%h branch=%b jump=%b taken=%b cmp=%b bpu_vld=%b bpu_pred=%b mispred=%b newpc=%h newreq=%b rvc=%b bpu_str=%b bpu_targ=%h sum2=%0d rs1=%0d rs2=%0d",
-                pc_curr_ff, exu_queue.branch_req, exu_queue.jump_req, jb_taken, ialu_cmp,
-                exu_bpu_vld_ff, exu_bpu_pred_ff, bpu_mispredict, jb_new_pc, exu2ifu_pc_new_req_o,
-                exu_queue.instr_rvc, exu_bpu_str_ff, exu_bpu_target_ff,
-                exu_queue.instr_rvc, exu_queue.sum2_op, exu_queue.rs1_addr, exu_queue.rs2_addr);
-        end
-    end
-end
-`endif // SCR1_BPU_EN
 
 //------------------------------------------------------------------------------
 // Assertion
 //------------------------------------------------------------------------------
-
-// v17 DEBUG: Enhanced exception trace with instruction context
-always_ff @(posedge clk) begin
-    if (exu_queue_vd & exu_exc_req) begin
-        $display("[EXU-DBG] EXCEPTION: PC=%h code=%0d trap=%h taken=%b rvc=%b jump=%b branch=%b sum2=%0d rs1=%0d rs2=%0d rd=%0d",
-            pc_curr_ff, exc_code, exc_trap_val, jb_taken, exu_queue.instr_rvc,
-            exu_queue.jump_req, exu_queue.branch_req, exu_queue.sum2_op,
-            exu_queue.rs1_addr, exu_queue.rs2_addr, exu_queue.rd_addr);
-    end
-end
 
 // X checks
 
