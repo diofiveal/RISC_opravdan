@@ -1,6 +1,6 @@
 // Exhaustive RV32C decode check, isolated BPU, cold BHT and one RAS entry.
 // From repo root (Verilator):
-// verilator --binary --timing -Wno-fatal --top-module tb_bpu_rvc_decode \
+// $ verilator --binary --timing -Wno-fatal --top-module tb_bpu_rvc_decode \
 //   -DSCR1_CFG_RV32IMC_MAX -DSCR1_TRGT_SIMULATION -Iscr1/src/includes \
 //   scr1/src/core/pipeline/scr1_pipe_bpu.sv \
 //   upgrades/02_branch_prediction/tests/tb_bpu_rvc_decode.sv

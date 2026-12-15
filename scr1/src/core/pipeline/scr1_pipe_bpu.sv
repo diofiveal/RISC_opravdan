@@ -1,24 +1,6 @@
 /// Copyright (c) 2026. See LICENSE for details.
-/// @file       <scr1_pipe_bpu.sv>
-/// @brief      Branch Prediction Unit (BPU)
-///
-/// v19 (CoreMark optimization iteration):
-///   - RAS: 8 entries, count-based empty/full tracking (fixes wrap-around
-///     bug of v18 where ras_empty=(tos==0) broke after 4 pushes).
-///   - BHT: 1024 entries x {valid, tag[1:0], ctr[1:0]}. Partial tag PC[13:12]
-///     kills most aliasing; valid-bit scheme removes the 1024-entry reset
-///     loop (lazy reset) -- smaller reset tree, better FPGA timing.
-///   - Dual prediction channels: ch1 = lower halfword / straddled RVI /
-///     NV-upper-RVC; ch2 = upper-halfword RVC (C.J/C.JAL/C.Bxx/C.JR).
-///     Previously only the lower halfword was ever predicted.
-///   - Single 32-bit adder per channel (imm mux -> add) instead of 4 adders.
-///   - FTB (Fetch Target Buffer): 32-entry request-time redirect structure
-///     (feature-gated: SCR1_BPU_FTB_EN). Target is validated by EXU via
-///     predicted-target compare, so stale/aliased FTB entries can only cost
-///     a redirect, never correctness.
-///   - RAS prediction for JALR rs1=ra rd=x0 and C.JR rs1=ra (returns).
-///
-/// This module is instantiated inside scr1_pipe_ifu.
+/// @file  scr1_pipe_bpu.sv
+/// @brief Branch Prediction Unit
 
 `include "scr1_arch_description.svh"
 `include "scr1_riscv_isa_decoding.svh"
