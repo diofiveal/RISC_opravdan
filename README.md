@@ -2,9 +2,9 @@
 
 Research and development of the branch predictor for a modified Syntacore SCR1 RISC-V processor (RISC оправдан).
 
-**Status: experimental; TASK-BPU-023 MAX/AHB regression: 221/224 PASS with BPU ON and OFF (RTL 1a9fddb, reported configuration). Three FENCE.I failures remain. Not a certified release.**
+**Status: experimental; TASK-BPU-024 MAX/AHB regression: 221/224 PASS with BPU ON and OFF (RTL 8c78817, reported configuration). Three FENCE.I failures remain. Not a certified release.**
 
-Preliminary cycle-based comparison on earlier RTL d8ea2a7: CoreMark +3.10%, Dhrystone +6.04%. See the Russian specification for measurement conditions and evidence limitations.
+Cycle-based comparison at 8c78817: CoreMark +4.92%, Dhrystone +6.04%. RAS, BHT bypass and RVC module tests pass. See the Russian specification for measurement conditions and evidence limitations.
 
 **[Техническая спецификация BPU на русском языке](upgrades/02_branch_prediction/SPECIFICATION.md)**
 
