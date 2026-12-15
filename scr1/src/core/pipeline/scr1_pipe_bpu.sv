@@ -180,9 +180,12 @@ assign ch1_is_rvi_jalr  = ~ch1_is_rvc & (ch1_lo[6:0] == 7'h67);
 assign ch1_is_rvi_ret   = ch1_is_rvi_jalr & (ch1_instr_i[19:15] == 5'd1) & (ch1_lo[11:7] == 5'd0);
 assign ch1_is_rvc_branch= ch1_is_rvc & (ch1_lo[1:0] == 2'b01)
                         & ((ch1_lo[15:13] == 3'b110) | (ch1_lo[15:13] == 3'b111));
+// C.J and RV32 C.JAL are in compressed quadrant 1.
 assign ch1_is_rvc_jump  = ch1_is_rvc & ((ch1_lo[15:13] == 3'b101) | (ch1_lo[15:13] == 3'b001))
-                          & (ch1_lo[1:0] == 2'b10);
-assign ch1_is_rvc_ret   = (ch1_lo[1:0] == 2'b10) & (ch1_lo[15:12] == 4'b1000) & (ch1_lo[11:7] == 5'd1);
+                          & (ch1_lo[1:0] == 2'b01);
+// C.JR requires rs2=0; C.MV ra,rs2 must never predict a return.
+assign ch1_is_rvc_ret   = (ch1_lo[1:0] == 2'b10) & (ch1_lo[15:12] == 4'b1000)
+                         & (ch1_lo[11:7] == 5'd1) & (ch1_lo[6:2] == 5'd0);
 assign ch1_is_return    = ch1_is_rvi_ret | ch1_is_rvc_ret;
 
 // B-type immediate
@@ -276,8 +279,9 @@ logic                               ch2_ras_taken;
 
 assign ch2_lo            = ch2_instr_i[15:0];
 assign ch2_is_rvc_branch = (ch2_lo[1:0] == 2'b01) & ((ch2_lo[15:13] == 3'b110) | (ch2_lo[15:13] == 3'b111));
-assign ch2_is_rvc_jump   = (ch2_lo[1:0] == 2'b10) & ((ch2_lo[15:13] == 3'b101) | (ch2_lo[15:13] == 3'b001));
-assign ch2_is_rvc_ret    = (ch2_lo[1:0] == 2'b10) & (ch2_lo[15:12] == 4'b1000) & (ch2_lo[11:7] == 5'd1);
+assign ch2_is_rvc_jump   = (ch2_lo[1:0] == 2'b01) & ((ch2_lo[15:13] == 3'b101) | (ch2_lo[15:13] == 3'b001));
+assign ch2_is_rvc_ret    = (ch2_lo[1:0] == 2'b10) & (ch2_lo[15:12] == 4'b1000)
+                          & (ch2_lo[11:7] == 5'd1) & (ch2_lo[6:2] == 5'd0);
 assign ch2_is_return     = ch2_is_rvc_ret;
 
 logic [8:0]  ch2_imm_cb;
