@@ -2,9 +2,9 @@
 
 Research and development of the branch predictor for a modified Syntacore SCR1 RISC-V processor (RISC оправдан).
 
-**Status: experimental; MAX/AHB regression: 221/224 PASS with BPU ON and OFF (TASK-BPU-021, RTL d8ea2a7). Not a certified release.**
+**Status: experimental; MAX/AHB regression: 221/224 PASS with BPU ON (TASK-BPU-021, RTL d8ea2a7). True OFF regression pending. Not a certified release.**
 
-The IFU queue fix resolves 119 previously failing BPU ON cases relative to TASK-BPU-017. All seven directed tests pass in both modes. Three FENCE.I failures remain in both modes. No performance gain is claimed yet.
+The IFU queue fix resolves 119 previously failing BPU ON cases relative to TASK-BPU-017. All seven directed ON tests pass. TASK-BPU-022 reports that both TASK-BPU-021 models had BPU enabled, so the OFF result is not established. Three FENCE.I failures remain in the ON regression. Initial ON-only performance and synthesis results are recorded in the Russian specification; no speedup is claimed.
 
 **[Техническая спецификация BPU на русском языке](upgrades/02_branch_prediction/SPECIFICATION.md)**
 
