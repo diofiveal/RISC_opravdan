@@ -229,11 +229,14 @@ assign ch1_target = ch1_pc_i + ch1_imm;
 // RAS peek
 logic [RAS_DEPTH-1:0][`SCR1_XLEN-1:0]   ras_stack;
 logic [RAS_CNT_WIDTH-1:0]               ras_cnt;
+logic [RAS_PTR_WIDTH-1:0]               ras_wr_ptr;
+logic [RAS_PTR_WIDTH-1:0]               ras_top_idx;
 
 logic [`SCR1_XLEN-1:0]              ras_top;
 logic                               ras_vld;
 assign ras_vld  = (ras_cnt != '0);
-assign ras_top  = ras_stack[ras_cnt[RAS_PTR_WIDTH-1:0] - 1'b1];
+assign ras_top_idx = ras_wr_ptr - 1'b1;
+assign ras_top     = ras_stack[ras_top_idx];
 
 assign ch1_ras_taken = ch1_is_return & ras_vld;
 
@@ -344,25 +347,27 @@ assign ftb_target_o = ftb_target[ftb_pred_idx];
 `endif // SCR1_BPU_FTB_EN
 
 //------------------------------------------------------------------------------
-// Return Address Stack (RAS): 8 entries, count-based occupancy
+// Return Address Stack (RAS)
 //------------------------------------------------------------------------------
-// Push at commit (calls), pop at commit (returns), peek at prediction.
-// cnt-based occupancy is robust to depth wrapping (v18 bug fix: tos==0
-// was misread as "empty" after 4 pushes without pops).
 
 always_ff @(posedge clk, negedge rst_n) begin
     if (~rst_n) begin
-        ras_cnt   <= '0;
+        ras_cnt    <= '0;
+        ras_wr_ptr <= '0;
     end else if (bpu_flush_i) begin
-        ras_cnt   <= '0;
-    end else if (bpu_train_push_i & ~bpu_train_is_return_i) begin
-        // Push (single-issue commit: push+pop cannot collide)
-        ras_stack[ras_cnt[RAS_PTR_WIDTH-1:0]] <= bpu_train_push_addr_i;
-        if (ras_cnt != RAS_DEPTH[RAS_CNT_WIDTH-1:0])
+        ras_cnt    <= '0;
+        ras_wr_ptr <= '0;
+    end else if (bpu_train_is_return_i) begin
+        if (ras_vld) begin
+            ras_cnt    <= ras_cnt - 1'b1;
+            ras_wr_ptr <= ras_wr_ptr - 1'b1;
+        end
+    end else if (bpu_train_push_i) begin
+        // At capacity, overwrite the oldest entry.
+        ras_stack[ras_wr_ptr] <= bpu_train_push_addr_i;
+        ras_wr_ptr <= ras_wr_ptr + 1'b1;
+        if (ras_cnt != RAS_CNT_WIDTH'(RAS_DEPTH))
             ras_cnt <= ras_cnt + 1'b1;
-        // full: top is overwritten in place, count stays at RAS_DEPTH
-    end else if (bpu_train_is_return_i & ras_vld) begin
-        ras_cnt <= ras_cnt - 1'b1;
     end
 end
 

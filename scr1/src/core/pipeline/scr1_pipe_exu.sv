@@ -1093,9 +1093,6 @@ assign exu2ifu_bpu_ras_push_addr_o = inc_pc;
 assign exu2ifu_bpu_ras_is_return_o =
        bpu_ctrl_commit
      & exu_queue.jump_req
-`ifdef SCR1_BPU_EN
-                               & ~bpu_flush_skip
-`endif // SCR1_BPU_EN
      & (exu_queue.sum2_op == SCR1_SUM2_OP_REG_IMM)
      & (exu_queue.rs1_addr == 5'd1)
      & (exu_queue.rd_addr == 5'd0);
