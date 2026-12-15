@@ -36,7 +36,7 @@ module scr1_pipe_bpu (
     output logic [`SCR1_XLEN-1:2]               ftb_target_o,
 `endif // SCR1_BPU_FTB_EN
 
-    // Flush interface (fence.i): invalidates BHT and FTB, resets RAS
+    // FENCE.I: reset RAS and invalidate FTB; preserve direction history.
     input  logic                                bpu_flush_i,
 
     // BHT training interface (sequential, from EXU commit)
@@ -55,8 +55,10 @@ module scr1_pipe_bpu (
 // Parameters
 //------------------------------------------------------------------------------
 
+`ifndef SCR1_BPU_D0
 localparam int unsigned BHT_ENTRIES   = 1024;
-localparam int unsigned BHT_IDX_WIDTH = $clog2(BHT_ENTRIES);    // 10: PC[11:2]
+localparam int unsigned BHT_IDX_WIDTH = $clog2(BHT_ENTRIES);
+`endif
 
 // RAS: 8 entries with count-based occupancy (fixes v18 wrap bug)
 localparam int unsigned RAS_DEPTH      = 8;
@@ -71,9 +73,12 @@ localparam int unsigned FTB_TAG_WIDTH  = 5;                     // PC[11:7]
 `endif
 
 //------------------------------------------------------------------------------
-// BHT: Branch History Table (tagged, 2-bit saturating counters)
+// Direction prediction
 //------------------------------------------------------------------------------
 
+logic ch1_bht_taken, ch2_bht_taken;
+
+`ifndef SCR1_BPU_D0
 logic [BHT_ENTRIES-1:0]             bht_valid;
 logic [BHT_ENTRIES-1:0][1:0]        bht_tag;                    // PC[13:12]
 logic [BHT_ENTRIES-1:0][1:0]        bht_ctr;
@@ -131,6 +136,7 @@ function automatic logic chn_taken (
         chn_taken = vld & hit & ctr_eff[1];
     end
 endfunction
+`endif // SCR1_BPU_D0
 
 //------------------------------------------------------------------------------
 // Channel 1: lower halfword / straddled RVI / NV upper RVC
@@ -245,7 +251,7 @@ assign ch1_predvld_o = ch1_vld_i & ( ch1_is_rvi_b | ch1_is_rvi_jal | ch1_is_rvc_
 assign ch1_pred_o    = ch1_predvld_o & ( ch1_is_rvi_jal | ch1_is_rvc_jump
                                        | ch1_ras_taken
                                        | ((ch1_is_rvi_b | ch1_is_rvc_branch)
-                                          & chn_taken(ch1_vld_i, ch1_pc_i[BHT_IDX_WIDTH+1:2], ch1_pc_i[13:12])));
+                                          & ch1_bht_taken));
 assign ch1_target_o  = ch1_ras_taken ? ras_top : ch1_target;
 
 //------------------------------------------------------------------------------
@@ -302,8 +308,39 @@ assign ch2_ras_taken= ch2_is_return & ras_vld;
 assign ch2_predvld_o= ch2_vld_i & (ch2_is_rvc_branch | ch2_is_rvc_jump | ch2_is_return);
 assign ch2_pred_o   = ch2_predvld_o & ( ch2_is_rvc_jump | ch2_ras_taken
                                       | (ch2_is_rvc_branch
-                                         & chn_taken(ch2_vld_i, ch2_pc_i[BHT_IDX_WIDTH+1:2], ch2_pc_i[13:12])));
+                                         & ch2_bht_taken));
 assign ch2_target_o = ch2_ras_taken ? ras_top : ch2_target;
+
+`ifdef SCR1_BPU_D0
+`ifdef SCR1_BPU_D0_PC1
+localparam int unsigned D0_PC_LSB = 1;
+`else
+localparam int unsigned D0_PC_LSB = 2;
+`endif
+
+bpu_direction_bimodal #(
+    .INDEX_BITS(8),
+    .PC_LSB(D0_PC_LSB),
+    .RESET_CTR(2'b00),
+    .WRITE_FORWARD(1'b0)
+) i_direction (
+    .clk(clk),
+    .rst_n(rst_n),
+    .clear_i(1'b0),
+    .pc1_i(ch1_pc_i),
+    .pc2_i(ch2_pc_i),
+    .valid1_i(ch1_vld_i),
+    .valid2_i(ch2_vld_i),
+    .taken1_o(ch1_bht_taken),
+    .taken2_o(ch2_bht_taken),
+    .train_valid_i(bpu_train_vld_i),
+    .train_pc_i(bpu_train_pc_i),
+    .train_taken_i(bpu_train_taken_i)
+);
+`else
+assign ch1_bht_taken = chn_taken(ch1_vld_i, ch1_pc_i[BHT_IDX_WIDTH+1:2], ch1_pc_i[13:12]);
+assign ch2_bht_taken = chn_taken(ch2_vld_i, ch2_pc_i[BHT_IDX_WIDTH+1:2], ch2_pc_i[13:12]);
+`endif // SCR1_BPU_D0
 
 //------------------------------------------------------------------------------
 // FTB: Fetch Target Buffer (request-time redirect for zero-bubble taken branches)
