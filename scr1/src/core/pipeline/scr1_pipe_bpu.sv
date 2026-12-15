@@ -100,7 +100,7 @@ assign train_wr_ctr = train_hit ? (bpu_train_taken_i ? sat_inc(bht_ctr[train_idx
                                                      : sat_dec(bht_ctr[train_idx]))
                                 : (bpu_train_taken_i ? 2'b10 : 2'b01);
 
-// BHT training + flush (no giant reset loop: valid vector is reset lazily)
+// BHT training; reset invalidates entries.
 always_ff @(posedge clk, negedge rst_n) begin
     if (~rst_n) begin
         bht_valid <= '0;
@@ -114,8 +114,7 @@ end
 //------------------------------------------------------------------------------
 // Prediction channel helper: BHT lookup with read-during-write bypass
 //------------------------------------------------------------------------------
-// Each channel reads the BHT asynchronously (flop/LUTRAM array). If training
-// hits the same index this cycle, the updated counter value is used.
+// Forward training data only when both index and tag match.
 
 function automatic logic chn_taken (
     input logic        vld,         // instruction valid (decode-level)
@@ -124,10 +123,11 @@ function automatic logic chn_taken (
 );
     logic [1:0] ctr_eff;
     logic       hit;
+    logic       forward;
     begin
-        hit = (bht_valid[idx] & (bht_tag[idx] == tag))
-              | (bpu_train_vld_i & (train_idx == idx) & (train_tag == tag));
-        ctr_eff = (bpu_train_vld_i & (train_idx == idx)) ? train_wr_ctr : bht_ctr[idx];
+        forward = bpu_train_vld_i & (train_idx == idx) & (train_tag == tag);
+        hit = (bht_valid[idx] & (bht_tag[idx] == tag)) | forward;
+        ctr_eff = forward ? train_wr_ctr : bht_ctr[idx];
         chn_taken = vld & hit & ctr_eff[1];
     end
 endfunction
