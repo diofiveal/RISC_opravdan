@@ -318,8 +318,14 @@ localparam int unsigned D0_PC_LSB = 1;
 localparam int unsigned D0_PC_LSB = 2;
 `endif
 
+`ifdef SCR1_BPU_D0_512
+localparam int unsigned D0_INDEX_BITS = 9;
+`else
+localparam int unsigned D0_INDEX_BITS = 8;
+`endif
+
 bpu_direction_bimodal #(
-    .INDEX_BITS(8),
+    .INDEX_BITS(D0_INDEX_BITS),
     .PC_LSB(D0_PC_LSB),
     .RESET_CTR(2'b00),
     .WRITE_FORWARD(1'b0)

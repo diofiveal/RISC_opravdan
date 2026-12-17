@@ -1,11 +1,20 @@
 `timescale 1ns/1ps
 
+`include "scr1_arch_description.svh"
+
 module tb_bpu_d0;
 `ifdef SCR1_BPU_D0_PC1
     localparam int PC_LSB = 1;
 `else
     localparam int PC_LSB = 2;
 `endif
+`ifdef SCR1_BPU_D0_512
+    localparam int ENTRIES = 512;
+`else
+    localparam int ENTRIES = 256;
+`endif
+    localparam int EXPECTED_CHECKS = (10 * ENTRIES + 3 + 4096) * 4 + 4;
+
     logic clk = 0, rst_n = 0;
     always #5 clk = ~clk;
 
@@ -13,7 +22,7 @@ module tb_bpu_d0;
     logic valid1 = 0, valid2 = 0, train = 0, taken = 0, flush = 0;
     logic p1, p2, v1, v2;
     logic [31:0] t1, t2;
-    int model [0:255];
+    int model [0:ENTRIES-1];
     int checks = 0, updates = 0;
     logic [31:0] rng = 32'h7c93a561;
     logic [31:0] addr;
@@ -34,7 +43,7 @@ module tb_bpu_d0;
     );
 
     function automatic int idx(input logic [31:0] pc);
-        return int'((pc >> PC_LSB) & 32'hff);
+        return int'((pc >> PC_LSB) & (32'(ENTRIES) - 32'd1));
     endfunction
 
     function automatic logic [31:0] random_word(input logic [31:0] x);
@@ -91,14 +100,14 @@ module tb_bpu_d0;
         repeat (2) @(negedge clk);
         rst_n = 1;
 
-        for (int i = 0; i < 256; i++) begin
+        for (int i = 0; i < ENTRIES; i++) begin
             addr = 32'h1000 + (32'(i) << PC_LSB);
             step(addr,addr+2,addr,1,1,0,0,0);
             repeat (4) step(addr,addr+2,addr,1,1,1,1,0);
         end
-        for (int i = 0; i < 256; i++) begin
+        for (int i = 0; i < ENTRIES; i++) begin
             addr = 32'h1000 + (32'(i) << PC_LSB);
-            step(addr,addr+(32'd256 << PC_LSB),addr,1,1,0,0,0);
+            step(addr,addr+(32'(ENTRIES) << PC_LSB),addr,1,1,0,0,0);
             repeat (4) step(addr,addr+2,addr,1,1,1,0,0);
         end
 
@@ -127,9 +136,9 @@ module tb_bpu_d0;
         #1;
         check_outputs();
 
-        if (checks != 26640)
+        if (checks != EXPECTED_CHECKS)
             $fatal(1, "coverage count %0d", checks);
-        $display("D0_PASS PC_LSB=%0d checks=%0d updates=%0d", PC_LSB, checks, updates);
+        $display("D0_PASS PC_LSB=%0d checks=%0d updates=%0d entries=%0d", PC_LSB, checks, updates, ENTRIES);
         $finish;
     end
 endmodule
