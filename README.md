@@ -2,9 +2,9 @@
 
 Research and development of the branch predictor for a modified Syntacore SCR1 RISC-V processor (RISC оправдан).
 
-**Status: experimental; TASK-BPU-026 regression records: 221/224 PASS in each of OFF, Tagged1024, D0 PC[9:2] and D0 PC[8:1] (RTL 145170e). Three FENCE.I failures remain. Not a certified release.**
+**Status: development baseline. D0 PC[8:1] is the default in MAX. TASK-BPU-026 records 221/224 in each of four modes; TASK-BPU-027 has 32/32 directed PASS and repeat cycle measurements on RTL 145170e. Three FENCE.I failures remain. Not a certified release.**
 
-D0 reduces the full BPU generic cell count from 41,915 to 7,870 (81.22%). Preliminary cycle measurements suggest comparable performance. D0 PC[8:1] is the preferred candidate; Tagged1024 remains the default until benchmark completion and directed-test evidence are confirmed. See the Russian specification.
+D0 reduces generic BPU cells from 41,915 to 7,870 (81.22%). Experimental cycle comparisons show +4.874% CoreMark and +0.832% Dhrystone versus OFF at equal frequency; not official benchmark scores. Use `SCR1_BPU_TAGGED`, `SCR1_BPU_D0` (PC[9:2]), `SCR1_BPU_D0` plus `SCR1_BPU_D0_PC1`, or `SCR1_BPU_OFF` for explicit mode selection in MAX. Clean-build verification of the new default is pending. See the Russian specification.
 
 **[Техническая спецификация BPU на русском языке](upgrades/02_branch_prediction/SPECIFICATION.md)**
 
