@@ -299,6 +299,12 @@ logic                               exu_bpu_steer_bypass_ff;
 logic                               bpu_flush_skip;
 logic                               bpu_commit_pulse;
 logic                               bpu_ctrl_commit;
+// RAS classification must use the current decoded instruction, not the
+// operand register addresses held by the clock-gated EXU queue.
+logic                               bpu_ras_call_dec;
+logic                               bpu_ras_return_dec;
+logic                               bpu_ras_call_ff;
+logic                               bpu_ras_return_ff;
 `ifndef SCR1_EARLY_BRANCH
 logic                               bpu_mispredict;
 logic                               bpu_pred_taken_eff;
@@ -479,6 +485,8 @@ always_ff @(posedge clk) begin
         exu_bpu_target_ff        <= idu2exu_bpu_target_i;
         exu_bpu_str_ff           <= idu2exu_bpu_str_i;
         exu_bpu_steer_bypass_ff  <= idu2exu_bpu_steer_bypass_i;
+        bpu_ras_call_ff          <= bpu_ras_call_dec;
+        bpu_ras_return_ff        <= bpu_ras_return_dec;
 `endif // SCR1_BPU_EN
         if (idu2exu_use_rs1_i) begin
             exu_queue.rs1_addr   <= idu2exu_cmd_i.rs1_addr;
@@ -511,6 +519,8 @@ assign exu_bpu_vld_ff  = idu2exu_bpu_vld_i;
 assign exu_bpu_target_ff       = idu2exu_bpu_target_i;
 assign exu_bpu_str_ff          = idu2exu_bpu_str_i;
 assign exu_bpu_steer_bypass_ff = idu2exu_bpu_steer_bypass_i;
+assign bpu_ras_call_ff         = bpu_ras_call_dec;
+assign bpu_ras_return_ff       = bpu_ras_return_dec;
 `endif
 
 `endif // ~SCR1_NO_EXE_STAGE
@@ -1084,18 +1094,26 @@ assign exu2ifu_bpu_train_pc_o     = pc_curr_ff;
 assign exu2ifu_bpu_train_taken_o  = jb_taken;
 assign exu2ifu_bpu_train_target_o = jb_new_pc;
 
-assign exu2ifu_bpu_ras_push_o =
-       bpu_ctrl_commit
-     & exu_queue.jump_req
-     & (exu_queue.rd_addr == 5'd1);
+// The decoder supplies canonical rs1/rd even when use_rs1/use_rd are
+// deasserted (e.g. C.JR or C.J). Capture the RAS hints on exu_queue_en
+// with the BPU metadata above. In NO_EXE_STAGE the hints are combinational.
+// Like the existing BPU metadata, the registered hints need no reset:
+// the queue valid flag and bpu_ctrl_commit qualify their use.
+// Preserve the current x1-only RAS policy and existing commit qualification.
+assign bpu_ras_call_dec =
+       idu2exu_cmd_i.jump_req
+     & (idu2exu_cmd_i.rd_addr == 5'd1);
+
+assign bpu_ras_return_dec =
+       idu2exu_cmd_i.jump_req
+     & (idu2exu_cmd_i.sum2_op == SCR1_SUM2_OP_REG_IMM)
+     & (idu2exu_cmd_i.rs1_addr == 5'd1)
+     & (idu2exu_cmd_i.rd_addr == 5'd0);
+
+assign exu2ifu_bpu_ras_push_o = bpu_ctrl_commit & bpu_ras_call_ff;
 assign exu2ifu_bpu_ras_push_addr_o = inc_pc;
 
-assign exu2ifu_bpu_ras_is_return_o =
-       bpu_ctrl_commit
-     & exu_queue.jump_req
-     & (exu_queue.sum2_op == SCR1_SUM2_OP_REG_IMM)
-     & (exu_queue.rs1_addr == 5'd1)
-     & (exu_queue.rd_addr == 5'd0);
+assign exu2ifu_bpu_ras_is_return_o = bpu_ctrl_commit & bpu_ras_return_ff;
 
 assign exu2ifu_bpu_flush_o =
        bpu_commit_pulse & exu_queue.fencei_req;
