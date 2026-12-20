@@ -1,37 +1,42 @@
-# BPU — двухканальный предиктор ветвлений для SCR1
+# SCR1-BPU
 
-## Описание
+Research and development of the branch predictor for a modified Syntacore SCR1 RISC-V processor (RISC оправдан).
 
-Предиктор ветвлений для ядра SYNTACORE SCR1 (RV32IMC + RVC), встроенный в `scr1_pipe_ifu`. Предсказание выполняется в момент ответа IMEM: очередь выборки направляется (steer) на предсказанный target, при миспредикте EXU перенаправляет поток и отбрасывает wrong-path слова. Обучение — только на коммите. Интеграция через хуки в `scr1_pipe_top` / `scr1_pipe_ifu` / `scr1_pipe_exu`; остальные файлы соответствуют оригинальному SCR1.
+**Status: development baseline. D0 PC[8:1] is the default in MAX. TASK-BPU-028 (RTL d03f1e9): four successful builds, 32/32 directed tests and 221/224 default-mode regression. Three FENCE.I failures remain. Not a certified release.**
 
-Ключевые файлы: `rtl/pipeline/scr1_pipe_bpu.sv`, `rtl/pipeline/scr1_pipe_ifu.sv`, `rtl/pipeline/scr1_pipe_top.sv`, `rtl/pipeline/scr1_pipe_exu.sv`, `rtl/includes/scr1_arch_description.svh`.
+D0 reduces generic BPU cells from 41,915 to 7,870 (81.22%, TASK-BPU-025/026). Repeated experimental cycle comparisons show +4.874% CoreMark and +0.832% Dhrystone versus OFF at equal frequency; not official benchmark scores. Use `SCR1_BPU_TAGGED`, `SCR1_BPU_D0` (PC[9:2]), `SCR1_BPU_D0` plus `SCR1_BPU_D0_PC1`, or `SCR1_BPU_OFF` for explicit mode selection in MAX. See the Russian specification for evidence and limitations.
 
-## Устройства
+**[Техническая спецификация BPU на русском языке](upgrades/02_branch_prediction/SPECIFICATION.md)**
 
-Структура устройств линейки v18 → 1.0.0 (параметры приведены по релизной конфигурации):
+## Baseline and scope
 
-- **Два канала предсказания**: ch1 — нижний полуворд, straddled RVI или первая инструкция после redirect; ch2 — полная RVC-инструкция в верхнем полуворде. Оба канала комбинационные, срабатывают в такт ответу IMEM.
-- **BHT**: 1024 записи × {valid, tag = PC[13:12], 2-bit saturating counter}, индекс PC[11:2]; read-during-write bypass; аллокация на промахе: taken → WT(10), not-taken → WN(01); предсказание по ctr[1]; вектор valid чистится только на reset — без reset-loop по всей таблице.
-- **RAS**: 8 записей, push на коммите call (JAL/JALR/C.JAL/C.JALR с rd=ra), pop на коммите ret, peek в момент предсказания, top-overwrite при переполнении.
-- **Steer выборки**: по предсказанию следующий запрос IMEM уходит на целевое слово, слот очереди помечается (`q_bpu_str`) — EXU знает, что инструкция предсказана и с каким target.
-- **Zero-bubble на верных taken**: согласие предсказания с разрешением ветвления в EXU (`flush_skip`) — taken-переход без пузырей; миспредикт — redirect (`pc_new_req`) + discard wrong-path слов очереди.
-- **Не-спекулятивное обучение**: BHT/RAS обновляются только на коммите (`exu2pipe_instret`) — таблицы не нужно откатывать на миспредиктах.
-- **fence.i** (`bpu_flush_i`): сброс FTB и RAS; BHT сохраняется.
-- **FTB** (32 записи, redirect на запросе): компилируется под `SCR1_BPU_FTB_EN`, по умолчанию выключен.
+The working branch `branch-predictor` starts from the exact source tree of [integration-early-bpu-l1](https://github.com/diofiveal/RISC_opravdan/tree/integration-early-bpu-l1) at commit [67bf7c0](https://github.com/diofiveal/RISC_opravdan/commit/67bf7c01696382019b5c7ea6566baaf6cf93c510). Both original histories are retained.
 
-## Тесты: 
-- `test1_b2b_branches` — back-to-back taken-ветвления, стресс каналов и steer;
-- `test2_ras_linked_list` — связный список call/ret, RAS push/pop;
-- `test3_unaligned_jumps` — невыровненные переходы, straddled инструкции;
-- `test4_isr_stress` — прерывания посреди спекулятивного потока;
-- `bench_matmul` — реальная вычислительная нагрузка;
-- `test5_all_instr` — свип всех классов RV32IMC + RVC + CSR (добавлен на релизной стадии).
+Development is restricted to branch prediction and its necessary pipeline interfaces. The existing instruction cache, data cache, write buffer, memory interfaces and unrelated processor logic are preserved.
 
-| Нагрузка | Без BPU | С BPU | Δ |
-|---|---|---|---|
-| test1 (ветвления) | 406 227 | **247 431** | **−39.1%** |
-| test2 (RAS) | 3 262 | **2 592** | **−20.5%** |
-| bench_matmul | 476 877 | **451 937** | **−5.2%** |
-| test3 (невыровненные) | 731 | 733 | +0.3% |
-| test5 (свип инструкций) | 570 | 572 | +0.3% |
+## Sources
 
+| Component | Location |
+| --- | --- |
+| Branch predictor | [scr1_pipe_bpu.sv](scr1/src/core/pipeline/scr1_pipe_bpu.sv) |
+| Instruction fetch | [scr1_pipe_ifu.sv](scr1/src/core/pipeline/scr1_pipe_ifu.sv) |
+| Execution | [scr1_pipe_exu.sv](scr1/src/core/pipeline/scr1_pipe_exu.sv) |
+| Pipeline integration | [scr1_pipe_top.sv](scr1/src/core/pipeline/scr1_pipe_top.sv) |
+| Instruction cache | [scr1_icache_top.sv](scr1/src/top/scr1_icache_top.sv) |
+| Data cache | [scr1_dcache_top.sv](scr1/src/top/scr1_dcache_top.sv) |
+| Write buffer | [scr1_write_buffer.sv](scr1/src/top/scr1_write_buffer.sv) |
+
+Existing project documentation: [branch prediction](upgrades/02_branch_prediction/README.md), [L1 cache](upgrades/01_l1_cache/README.md), [SCR1 simulation guide](scr1/README.md).
+
+## Development and verification
+
+1. Establish reproducible Verilator results for this exact integrated baseline.
+2. Review and correct branch prediction behavior, including compressed instructions and return handling.
+3. Validate each change with unit tests and applicable processor-level regression.
+4. Measure performance and synthesis cost only after functional acceptance.
+
+Earlier standalone predictor and processor experiments used separate source snapshots. Their results are not certification of this branch. No new simulation or synthesis is claimed by this documentation update.
+
+## Credits and licensing
+
+Based on [Syntacore SCR1](https://github.com/syntacore/scr1) and the original [RISC_opravdan project](https://github.com/diofiveal/RISC_opravdan). Original source notices and [SCR1 licence](scr1/LICENSE) are retained.

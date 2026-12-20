@@ -1,4 +1,4 @@
-/// Copyright by Syntacore LLC © 2016-2021. See LICENSE for details
+/// Copyright by Syntacore LLC ï¿½ 2016-2021. See LICENSE for details
 /// @file       <scr1_riscv_isa_decoding.svh>
 /// @brief      RISC-V ISA definitions file
 ///
@@ -179,6 +179,10 @@ typedef struct packed {
                                                         // used as instruction field for illegal instruction exception
     logic                               exc_req;
     type_scr1_exc_code_e                exc_code;
+    `ifdef SCR1_EARLY_BRANCH
+    logic                               early_branch_valid;  // IDU proccessed the branch correctly
+    logic                               early_branch_taken;  // result of comparison in IDU
+    `endif // SCR1_EARLY_BRANCH
 } type_scr1_exu_cmd_s;
 
 `endif // SCR1_RISCV_ISA_DECODING_SVH

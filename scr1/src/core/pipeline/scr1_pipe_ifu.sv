@@ -51,6 +51,9 @@ module scr1_pipe_ifu
     output  logic                                   ifu2idu_imem_err_o,         // Instruction access fault exception
     output  logic                                   ifu2idu_err_rvi_hi_o,       // 1 - imem fault when trying to fetch second half of an unaligned RVI instruction
     output  logic                                   ifu2idu_vd_o                // IFU request
+`ifdef SCR1_EARLY_BRANCH
+    ,output logic [`SCR1_XLEN-1:0]                  ifu2idu_pc_o                // PC paired with IFU->IDU instruction
+`endif // SCR1_EARLY_BRANCH
 `ifdef SCR1_BPU_EN
     ,// BPU prediction outputs to IDU (v19: target piped for EXU compare)
     output  logic                                   ifu2idu_bpu_pred_o,         // BPU predicted taken
@@ -130,6 +133,17 @@ typedef enum logic [2:0] {
 //------------------------------------------------------------------------------
 // Local signals declaration
 //------------------------------------------------------------------------------
+
+
+`ifdef SCR1_EARLY_BRANCH
+logic                               ifu_idu_accept;
+logic                               ifu_idu_pc_advance;
+logic [`SCR1_XLEN-1:0]              ifu_idu_pc_ff;
+logic [`SCR1_XLEN-1:0]              ifu_idu_instr_size;
+`ifdef SCR1_BPU_EN
+logic                               ifu_idu_bpu_path_taken;
+`endif // SCR1_BPU_EN
+`endif // SCR1_EARLY_BRANCH
 
 // Instruction queue signals
 //------------------------------------------------------------------------------
@@ -265,7 +279,7 @@ logic                               q_bpu_str  [SCR1_IFU_Q_SIZE_HALF];
 logic                               q_bpu_vld  [SCR1_IFU_Q_SIZE_HALF];
 logic [`SCR1_XLEN-1:0]              q_bpu_targ [SCR1_IFU_Q_SIZE_HALF];
 // v21 FIX [IFU-IMPLICIT-NET]: the *_next readouts were never declared, so the
-// simulator created 1-bit implicit nets — q_bpu_targ_next was silently
+// simulator created 1-bit implicit nets  q_bpu_targ_next was silently
 // truncated to the target LSB (always 0), EXU never matched
 // (predicted_target == resolved_target) and the zero-bubble flush-skip
 // never fired. Declared here with correct widths.
@@ -429,7 +443,7 @@ always_comb begin
             SCR1_IFU_INSTR_RVC_RVC:       wr_suppress_hi  = 1'b1;
             // straddled branch: 3-stage bypass completes it from rdata_lo
             // directly in IDU, so nothing of this word is queued; 4-stage has
-            // no bypass — the branch-completing halfword (rdata_lo) MUST be
+            // no bypass  the branch-completing halfword (rdata_lo) MUST be
             // queued, only the after-branch upper halfword is dropped.
             SCR1_IFU_INSTR_RVI_LO_RVC,
             SCR1_IFU_INSTR_RVI_LO_RVI_HI: begin
@@ -472,10 +486,12 @@ always_comb begin
                                                           : SCR1_IFU_QUEUE_WR_NONE;
             endcase // instr_type
             // v19 FIX-FALSE-FLUSH: drop wrong-path halfwords on a response-time steer
+`ifdef SCR1_BPU_EN
             if (bpu_steer) begin
                 if (wr_suppress_all)                    q_wr_size = SCR1_IFU_QUEUE_WR_NONE;
                 else if (wr_suppress_hi)                q_wr_size = SCR1_IFU_QUEUE_WR_LO;
             end
+`endif // SCR1_BPU_EN
 `else // SCR1_NO_DEC_STAGE (4-stage)
             case (instr_type)
                 SCR1_IFU_INSTR_NONE         : q_wr_size = SCR1_IFU_QUEUE_WR_NONE;
@@ -484,7 +500,7 @@ always_comb begin
                 default                     : q_wr_size = SCR1_IFU_QUEUE_WR_FULL;
             endcase // instr_type
 `ifdef SCR1_BPU_EN
-            // v20: same wrong-path suppression as the 3-stage path — the
+            // v20: same wrong-path suppression as the 3-stage path  the
             // halfwords after a steered branch must not enter the queue
             if (bpu_steer) begin
                 if (wr_suppress_all)                    q_wr_size = SCR1_IFU_QUEUE_WR_NONE;
@@ -504,21 +520,12 @@ assign q_wr_full   = (q_wr_size == SCR1_IFU_QUEUE_WR_FULL);
 // Write/read pointer registers
 //------------------------------------------------------------------------------
 
-assign q_flush_req = exu2ifu_pc_new_req_i | pipe2ifu_stop_fetch_i
-`ifdef SCR1_BPU_EN
-// OPTIMIZATION (2-stage only): when BPU steers on a bypassed instruction
-// (queue was empty), flush the queue to prevent wrong-path data from being
-// written behind the bypassed branch. The bypass has already delivered the
-// branch to IDU, so dropping the queue write here is lossless.
-// 4-stage MUST NOT flush here: there is no bypass, the branch itself is
-// delivered through the queue — a flush would discard the branch (v21 fix).
-`ifdef SCR1_NO_DEC_STAGE
-
-`else // SCR1_NO_DEC_STAGE
-                     | (bpu_steer & q_is_empty)
-`endif // SCR1_NO_DEC_STAGE
-`endif // SCR1_BPU_EN
-                     ;
+// Preserve the response containing the predicted branch in the instruction
+// queue. In MAX (DEC stage present), there is no direct IDU bypass.
+// Wrong-path halfword suppression is handled separately by q_wr_size.
+// Only architectural redirects and stop-fetch requests flush the queue.
+// Leave the existing no-DEC-stage behavior unchanged.
+assign q_flush_req = exu2ifu_pc_new_req_i | pipe2ifu_stop_fetch_i;
 
 // Queue write pointer register
 assign q_wptr_upd  = q_flush_req | ~q_wr_none;
@@ -566,7 +573,7 @@ assign q_wr_en = imem_resp_vd
 // v21 FIX [IFU-PRED-SLOT-INDEPENDENT]: predictions are stored per CHANNEL,
 // not per steer outcome. v19/v20 keyed the storage on bpu_steer_from_ch1/2,
 // so when ch1 predicted taken, ch2's valid prediction was dropped (and vice
-// versa) — a systematic coverage leak for the second branch in a word.
+// versa)  a systematic coverage leak for the second branch in a word.
 //   ch1 -> slot of its instruction COMPLETION halfword:
 //            unaligned NV word (instr starts at hi16) -> upper slot (wq1)
 //            full RVI word (completion = hi16)        -> upper slot (wq1)
@@ -588,7 +595,7 @@ always_comb begin
     if (bpu_ch2_vld) begin
         wq1_pred = bpu_ch2_pred; wq1_vld = bpu_ch2_predvld; wq1_targ = bpu_ch2_target;
     end
-    // v20: slots written on a steer cycle carry str=1 — the queue behind the
+    // v20: slots written on a steer cycle carry str=1  the queue behind the
     // steered branch holds only correct-path instructions (wrong-path
     // halfwords were suppressed), so EXU may skip the flush on a match.
     if (bpu_steer) begin
@@ -724,7 +731,7 @@ always_ff @(posedge clk, negedge rst_n) begin
     else if (exu2ifu_pc_new_req_i)                          steer_hold_ff <= 2'd2;
     else if (|steer_hold_ff)                                steer_hold_ff <= steer_hold_ff - 1'b1;
 end
-// v21: the gate does NOT read exu2ifu_pc_new_req_i — in the 2-stage config
+// v21: the gate does NOT read exu2ifu_pc_new_req_i  in the 2-stage config
 // that signal depends on the EXU flush-skip decision, which depends on the
 // steered-bypass flag, which depends on bpu_steer: a combinational loop.
 // Instead, every steering side effect (imem_addr_next, address mux, discard
@@ -1031,7 +1038,7 @@ assign imem_resp_discard_req = |imem_resp_discard_cnt;
 //------------------------------------------------------------------------------
 
 // v21 [IFU-STEER-SAME-CYCLE-REQ]: the steered request is issued in the SAME
-// cycle as the response, replacing (not suppressing) the sequential request —
+// cycle as the response, replacing (not suppressing) the sequential request 
 // a correctly predicted taken branch costs ZERO fetch bubbles.
 // ifu2imem_addr_o selects the steered target on the steer cycle; if the ack
 // does not come immediately, imem_addr_ff holds the target (updated in
@@ -1201,7 +1208,7 @@ assign ifu_bpu_sel_next = ~q_head_is_rvc;
 
 always_comb begin
     if (instr_bypass_vd) begin
-        // Bypass: instruction assembled NOW — use fresh BPU prediction.
+        // Bypass: instruction assembled NOW  use fresh BPU prediction.
         // Covers RVC (empty queue), RVI_RDATA (empty queue),
         // RVI_RDATA_QUEUE (1 entry in queue = straddling RVI).
         ifu2idu_bpu_pred_o = bpu_predict_taken;
@@ -1300,6 +1307,51 @@ assign ifu2idu_bpu_steer_bypass_o = 1'b0;
 
 `endif  // SCR1_NO_DEC_STAGE
 
+
+`ifdef SCR1_EARLY_BRANCH
+// PC paired with the instruction accepted by IDU.  A BPU prediction is not
+// treated as taken unless the new IFU metadata says fetch really steered.
+assign ifu_idu_accept = ifu2idu_vd_o & idu2ifu_rdy_i;
+assign ifu_idu_pc_advance = ifu_idu_accept
+`ifdef SCR1_DBG_EN
+                          & ~hdu2ifu_pbuf_fetch_i
+`endif // SCR1_DBG_EN
+                          ;
+
+`ifdef SCR1_RVC_EXT
+assign ifu_idu_instr_size = (ifu2idu_instr_o[1:0] == 2'b11)
+                          ? `SCR1_XLEN'd4
+                          : `SCR1_XLEN'd2;
+`else
+assign ifu_idu_instr_size = `SCR1_XLEN'd4;
+`endif // SCR1_RVC_EXT
+
+`ifdef SCR1_BPU_EN
+assign ifu_idu_bpu_path_taken =
+       ifu2idu_bpu_vld_o
+     & ifu2idu_bpu_pred_o
+     & (ifu2idu_bpu_str_o | ifu2idu_bpu_steer_bypass_o);
+`endif // SCR1_BPU_EN
+
+always_ff @(posedge clk, negedge rst_n) begin
+    if (~rst_n) begin
+        ifu_idu_pc_ff <= SCR1_RST_VECTOR;
+    end else if (exu2ifu_pc_new_req_i) begin
+        // pipe_top also routes IDU EARLY_BRANCH correction through this input.
+        ifu_idu_pc_ff <= exu2ifu_pc_new_i;
+    end else if (ifu_idu_pc_advance) begin
+`ifdef SCR1_BPU_EN
+        if (ifu_idu_bpu_path_taken)
+            ifu_idu_pc_ff <= ifu2idu_bpu_target_o;
+        else
+`endif // SCR1_BPU_EN
+            ifu_idu_pc_ff <= ifu_idu_pc_ff + ifu_idu_instr_size;
+    end
+end
+
+assign ifu2idu_pc_o = ifu_idu_pc_ff;
+`endif // SCR1_EARLY_BRANCH
+
 `ifdef SCR1_DBG_EN
 assign ifu2hdu_pbuf_rdy_o = idu2ifu_rdy_i;
 `endif // SCR1_DBG_EN
@@ -1373,20 +1425,10 @@ SCR1_SVA_IFU_IMEM_FAULT_RVI_HI : assert property (
 // v17 DEBUG: Enhanced BPU steer and queue state trace
 always_ff @(posedge clk) begin
     if (bpu_steer) begin
-        $display("[IFU-DBG] STEER: resp_addr=%h imem_addr=%h target=%h pred_taken=%b pred_vld=%b discard_cnt=%0d pnd=%0d q_w=%0d q_r=%0d empty=%b free=%0d straddle=%b",
-            {bpu_resp_word_addr, 2'b00}, {imem_addr_ff, 2'b00}, bpu_target, bpu_predict_taken, bpu_pred_vld,
-            imem_resp_discard_cnt, imem_pnd_txns_cnt, q_wptr, q_rptr, q_is_empty, q_free_h_next, instr_hi_rvi_lo_ff);
     end
     if (exu2ifu_pc_new_req_i) begin
-        $display("[IFU-DBG] FLUSH_REQ: imem_addr=%h new_pc=%h q_w=%0d q_r=%0d empty=%b discard=%0d pnd=%0d steer=%b",
-            {imem_addr_ff, 2'b00}, exu2ifu_pc_new_i, q_wptr, q_rptr, q_is_empty,
-            imem_resp_discard_cnt, imem_pnd_txns_cnt, bpu_steer);
     end
     if (bpu_predict_taken & ~bpu_steer) begin
-        $display("[IFU-DBG] NOSTEER: resp_ok=%b resp_vd=%b complete=%b flush_req=%b straddle=%b unal=%b pred_vld=%b ch1v=%b ch2v=%b pnd=%0d discard=%0d",
-            imem_resp_ok, imem_resp_vd, bpu_pred_instr_complete, exu2ifu_pc_new_req_i,
-            instr_hi_rvi_lo_ff, new_pc_unaligned_ff, bpu_pred_vld,
-            bpu_ch1_vld, bpu_ch2_vld, imem_pnd_txns_cnt, imem_resp_discard_cnt);
     end
 end
 `endif // SCR1_BPU_EN
