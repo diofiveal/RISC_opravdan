@@ -85,7 +85,18 @@
   `define SCR1_TCM_EN
   `define SCR1_EARLY_BRANCH
   // `define SCR1_MEM_STAGE_EN
-  `define SCR1_BPU_EN
+  `ifndef SCR1_BPU_OFF
+    `define SCR1_BPU_EN
+    `ifdef SCR1_BPU_TAGGED
+      `undef SCR1_BPU_D0
+      `undef SCR1_BPU_D0_PC1
+    `elsif SCR1_BPU_D0
+      // Explicit D0 index selection.
+    `else
+      `define SCR1_BPU_D0
+      `define SCR1_BPU_D0_PC1
+    `endif
+  `endif
   // `define SCR1_IMEM_REQ_BUF
   // `define SCR1_IMEM_ACK_REG
   `define SCR1_IMEM_SKID_BUF
