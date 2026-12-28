@@ -57,6 +57,9 @@ module scr1_pipe_idu
     output logic                           idu2ifu_branch_req_o,
     output logic [`SCR1_XLEN-1:0]          idu2ifu_branch_target_o,
 `endif
+`ifdef SCR1_EARLY_JUMP
+    output logic                           idu2exu_jump_early_red_o,
+`endif // SCR1_EARLY_JUMP
 `ifdef SCR1_BPU_EN
     input   logic                          ifu2idu_bpu_pred_i,
     input   logic                          ifu2idu_bpu_vld_i,
@@ -110,6 +113,9 @@ logic                               idu_accept;                // for handshake
 logic                               bpu_path_taken_early;
 `endif // SCR1_BPU_EN
 `endif //SCR1_EARLY_BRANCH
+`ifdef SCR1_EARLY_JUMP
+logic                               idu2exu_jump_early_red;    // v47: jump redirect issued this cycle
+`endif // SCR1_EARLY_JUMP
 
 //-------------------------------------------------------------------------------
 // Instruction decoding
@@ -172,6 +178,9 @@ always_comb begin
     idu2exu_cmd_o.early_branch_valid = 1'b0;
     idu2exu_cmd_o.early_branch_taken = 1'b0;
 `endif // SCR1_EARLY_BRANCH
+`ifdef SCR1_EARLY_JUMP
+    idu2exu_jump_early_red           = 1'b0;
+`endif // SCR1_EARLY_JUMP
 
     // Clock gating
     idu2exu_use_rs1_o         = 1'b0;
@@ -1060,6 +1069,18 @@ end
 
         branch_target_early =
             ifu2idu_pc_i + idu2exu_cmd_o.imm;
+`ifdef SCR1_EARLY_JUMP
+        // v46 EJR [IDU-EARLY-JUMP-REDIRECT]: redirect the IFU at accept for
+        // direct PC-relative jumps (JAL/C.J/C.JAL) unless the IFU already
+        // steered the fetch to this exact target.  Covers split JAL and
+        // jumps fetched right after a redirect, where the response-time
+        // steer could not run.  JALR stays EXU-resolved (rs1-dependent).
+        if (~bpu_path_taken_early
+            || (ifu2idu_bpu_target_i != branch_target_early)) begin
+            branch_req_early       = 1'b1;
+            idu2exu_jump_early_red = 1'b1;
+        end
+`endif // SCR1_EARLY_JUMP
     end
 `endif // SCR1_BPU_EN
 `endif // SCR1_EARLY_BRANCH
@@ -1074,6 +1095,9 @@ assign idu_accept              = ifu2idu_vd_i & exu2idu_rdy_i;
 assign idu2ifu_branch_req_o    = branch_req_early;
 assign idu2ifu_branch_target_o = branch_target_early;
 `endif
+`ifdef SCR1_EARLY_JUMP
+assign idu2exu_jump_early_red_o = idu2exu_jump_early_red;
+`endif // SCR1_EARLY_JUMP
 
 
 // DBG_BPU_EARLY_TRACE_IDU

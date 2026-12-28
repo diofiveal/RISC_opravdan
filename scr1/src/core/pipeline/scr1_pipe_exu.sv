@@ -192,6 +192,9 @@ module scr1_pipe_exu (
     output  logic                               exu2ifu_bpu_ras_is_return_o,
     output  logic                               exu2ifu_bpu_flush_o,
 `endif // SCR1_BPU_EN
+`ifdef SCR1_EARLY_JUMP
+    input   logic                               idu2exu_jump_early_red_i,
+`endif // SCR1_EARLY_JUMP
     output  logic [`SCR1_XLEN-1:0]              exu2pipe_pc_curr_o,         // Current PC
     output  logic [`SCR1_XLEN-1:0]              exu2csr_pc_next_o,          // Next PC
     output  logic                               exu2ifu_pc_new_req_o,       // New PC request
@@ -290,6 +293,9 @@ logic                               branch_taken;
 logic                               jb_taken;
 logic [`SCR1_XLEN-1:0]              jb_new_pc;
 
+`ifdef SCR1_EARLY_JUMP
+logic                               exu_jmp_early_red_ff;
+`endif // SCR1_EARLY_JUMP
 `ifdef SCR1_BPU_EN
 logic                               exu_bpu_pred_ff;
 logic                               exu_bpu_vld_ff;
@@ -477,6 +483,9 @@ always_ff @(posedge clk) begin
         exu_queue.wfi_req        <= idu2exu_cmd_i.wfi_req;
         exu_queue.exc_req        <= idu2exu_cmd_i.exc_req;
         exu_queue.exc_code       <= idu2exu_cmd_i.exc_code;
+`ifdef SCR1_EARLY_JUMP
+        exu_jmp_early_red_ff     <= idu2exu_jump_early_red_i;
+`endif // SCR1_EARLY_JUMP
         idu2exu_use_rs1_ff       <= idu2exu_use_rs1_i;
         idu2exu_use_rs2_ff       <= idu2exu_use_rs2_i;
 `ifdef SCR1_BPU_EN
@@ -522,6 +531,9 @@ assign exu_bpu_steer_bypass_ff = idu2exu_bpu_steer_bypass_i;
 assign bpu_ras_call_ff         = bpu_ras_call_dec;
 assign bpu_ras_return_ff       = bpu_ras_return_dec;
 `endif
+`ifdef SCR1_EARLY_JUMP
+assign exu_jmp_early_red_ff    = idu2exu_jump_early_red_i;
+`endif // SCR1_EARLY_JUMP
 
 `endif // ~SCR1_NO_EXE_STAGE
 
@@ -995,6 +1007,12 @@ assign exu2ifu_pc_new_req_o = init_pc                                        // 
 `ifdef SCR1_BPU_EN
                                & ~bpu_flush_skip
 `endif // SCR1_BPU_EN
+`ifdef SCR1_EARLY_JUMP
+                               // v46 EJR: the IDU already redirected this
+                               // direct jump at accept; a second redirect at
+                               // commit would discard the target fetch.
+                               & ~exu_jmp_early_red_ff
+`endif // SCR1_EARLY_JUMP
 `ifdef SCR1_MEM_STAGE_EN
                                & ~exu_order_block
 `endif

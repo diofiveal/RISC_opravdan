@@ -321,7 +321,6 @@ logic                       idu2exu_bpu_vld;
 logic [`SCR1_XLEN-1:0]      idu2exu_bpu_target;
 logic                       idu2exu_bpu_str;
 logic                       idu2exu_bpu_steer_bypass;
-
 // EXU -> IFU, BPU training / RAS
 logic                       exu2ifu_bpu_train_vld;
 logic [`SCR1_XLEN-1:0]      exu2ifu_bpu_train_pc;
@@ -333,6 +332,10 @@ logic                       exu2ifu_bpu_ras_is_return;
 logic                       exu2ifu_bpu_flush;
 
 `endif // SCR1_BPU_EN
+`ifdef SCR1_EARLY_JUMP
+// IDU -> EXU: early redirect for unconditional jumps (EJR, independent of BPU)
+logic                       idu2exu_jump_early_red;
+`endif // SCR1_EARLY_JUMP
 
 //-------------------------------------------------------------------------------
 // Pipeline logic
@@ -471,6 +474,9 @@ scr1_pipe_idu i_pipe_idu (
     .idu2exu_bpu_str_o           (idu2exu_bpu_str),
     .idu2exu_bpu_steer_bypass_o  (idu2exu_bpu_steer_bypass),
 `endif
+`ifdef SCR1_EARLY_JUMP
+    .idu2exu_jump_early_red_o    (idu2exu_jump_early_red),
+`endif // SCR1_EARLY_JUMP
     .exu2idu_rdy_i          (exu2idu_rdy       )
 );
 
@@ -510,6 +516,9 @@ scr1_pipe_exu i_pipe_exu (
     .exu2ifu_bpu_ras_is_return_o    (exu2ifu_bpu_ras_is_return),
     .exu2ifu_bpu_flush_o            (exu2ifu_bpu_flush),
 `endif
+`ifdef SCR1_EARLY_JUMP
+    .idu2exu_jump_early_red_i      (idu2exu_jump_early_red),
+`endif // SCR1_EARLY_JUMP
 
     // EXU <-> MPRF interface
     .exu2mprf_rs1_addr_o            (exu2mprf_rs1_addr       ),
