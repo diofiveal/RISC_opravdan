@@ -281,6 +281,14 @@ logic [`SCR1_XLEN-1:0]                      mprf2idu_rs1_data;
 logic [`SCR1_XLEN-1:0]                      mprf2idu_rs2_data;
 logic [`SCR1_MPRF_AWIDTH-1:0]               idu2mprf_rs1_addr;
 logic [`SCR1_MPRF_AWIDTH-1:0]               idu2mprf_rs2_addr;
+`ifdef SCR1_IDU_IMM_FWD
+// TASK-BPU-049_CONT02: narrow forwarding path EXU (registered exu_queue)
+// -> IDU early branch comparison.  No wide result mux, no MEM stage, no
+// early commit; architectural commit semantics unchanged.
+logic                                       exu2idu_immfwd_vd;
+logic [`SCR1_MPRF_AWIDTH-1:0]               exu2idu_immfwd_rd;
+logic [`SCR1_XLEN-1:0]                      exu2idu_immfwd_val;
+`endif // SCR1_IDU_IMM_FWD
 `endif
 
 `ifdef SCR1_MEM_STAGE_EN
@@ -458,6 +466,11 @@ scr1_pipe_idu i_pipe_idu (
     .mprf2idu_rs1_data_i     (mprf2idu_rs1_data),
     .idu2mprf_rs2_addr_o     (idu2mprf_rs2_addr),
     .mprf2idu_rs2_data_i     (mprf2idu_rs2_data),
+`ifdef SCR1_IDU_IMM_FWD
+    .exu2idu_immfwd_vd_i     (exu2idu_immfwd_vd),
+    .exu2idu_immfwd_rd_i     (exu2idu_immfwd_rd),
+    .exu2idu_immfwd_val_i    (exu2idu_immfwd_val),
+`endif // SCR1_IDU_IMM_FWD
     .idu2ifu_branch_req_o    (idu2ifu_branch_req),
     .idu2ifu_branch_target_o (idu2ifu_branch_target),
 `endif // SCR1_EARLY_BRANCH
@@ -528,6 +541,11 @@ scr1_pipe_exu i_pipe_exu (
     .exu2mprf_w_req_o               (exu2mprf_w_req          ),
     .exu2mprf_rd_addr_o             (exu2mprf_rd_addr        ),
     .exu2mprf_rd_data_o             (exu2mprf_rd_data        ),
+`ifdef SCR1_IDU_IMM_FWD
+    .exu2idu_immfwd_vd_o            (exu2idu_immfwd_vd       ),
+    .exu2idu_immfwd_rd_o            (exu2idu_immfwd_rd       ),
+    .exu2idu_immfwd_val_o           (exu2idu_immfwd_val      ),
+`endif // SCR1_IDU_IMM_FWD
 
     // EXU <-> CSR read/write interface
     .exu2csr_rw_addr_o              (exu2csr_rw_addr         ),

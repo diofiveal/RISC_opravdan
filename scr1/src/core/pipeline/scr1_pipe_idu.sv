@@ -52,6 +52,13 @@ module scr1_pipe_idu
     input  logic [`SCR1_XLEN-1:0]          mprf2idu_rs1_data_i,
     output logic [`SCR1_MPRF_AWIDTH-1:0]   idu2mprf_rs2_addr_o,
     input  logic [`SCR1_XLEN-1:0]          mprf2idu_rs2_data_i,
+`ifdef SCR1_IDU_IMM_FWD
+    // TASK-BPU-049_CONT02: forwarded IMM operand of the distance-0 producer,
+    // gated by the real MPRF write eligibility (see scr1_pipe_exu.sv).
+    input  logic                           exu2idu_immfwd_vd_i,
+    input  logic [`SCR1_MPRF_AWIDTH-1:0]   exu2idu_immfwd_rd_i,
+    input  logic [`SCR1_XLEN-1:0]          exu2idu_immfwd_val_i,
+`endif // SCR1_IDU_IMM_FWD
 
     // Ports for requests to IFU
     output logic                           idu2ifu_branch_req_o,
@@ -112,6 +119,23 @@ logic                               idu_accept;                // for handshake
 `ifdef SCR1_BPU_EN
 logic                               bpu_path_taken_early;
 `endif // SCR1_BPU_EN
+// TASK-BPU-049_CONT02: operands of the early branch comparison.  In the base
+// configuration they pass the MPRF read data through unchanged (identical
+// logic, no functional delta when the feature define is off); with
+// SCR1_IDU_IMM_FWD the distance-0 IMM producer value is selected instead.
+logic [`SCR1_XLEN-1:0]              mprf2idu_rs1_data_f;
+logic [`SCR1_XLEN-1:0]              mprf2idu_rs2_data_f;
+`ifdef SCR1_IDU_IMM_FWD
+assign mprf2idu_rs1_data_f =
+    (exu2idu_immfwd_vd_i && (idu2mprf_rs1_addr_o == exu2idu_immfwd_rd_i))
+        ? exu2idu_immfwd_val_i : mprf2idu_rs1_data_i;
+assign mprf2idu_rs2_data_f =
+    (exu2idu_immfwd_vd_i && (idu2mprf_rs2_addr_o == exu2idu_immfwd_rd_i))
+        ? exu2idu_immfwd_val_i : mprf2idu_rs2_data_i;
+`else
+assign mprf2idu_rs1_data_f = mprf2idu_rs1_data_i;
+assign mprf2idu_rs2_data_f = mprf2idu_rs2_data_i;
+`endif // SCR1_IDU_IMM_FWD
 `endif //SCR1_EARLY_BRANCH
 `ifdef SCR1_EARLY_JUMP
 logic                               idu2exu_jump_early_red;    // v47: jump redirect issued this cycle
@@ -994,29 +1018,29 @@ always_comb begin
     case (idu2exu_cmd_o.ialu_cmd)
         SCR1_IALU_CMD_SUB_EQ:
             branch_taken_early =
-                (mprf2idu_rs1_data_i == mprf2idu_rs2_data_i);
+                (mprf2idu_rs1_data_f == mprf2idu_rs2_data_f);
 
         SCR1_IALU_CMD_SUB_NE:
             branch_taken_early =
-                (mprf2idu_rs1_data_i != mprf2idu_rs2_data_i);
+                (mprf2idu_rs1_data_f != mprf2idu_rs2_data_f);
 
         SCR1_IALU_CMD_SUB_LT:
             branch_taken_early =
-                ($signed(mprf2idu_rs1_data_i) <
-                 $signed(mprf2idu_rs2_data_i));
+                ($signed(mprf2idu_rs1_data_f) <
+                 $signed(mprf2idu_rs2_data_f));
 
         SCR1_IALU_CMD_SUB_GE:
             branch_taken_early =
-                ($signed(mprf2idu_rs1_data_i) >=
-                 $signed(mprf2idu_rs2_data_i));
+                ($signed(mprf2idu_rs1_data_f) >=
+                 $signed(mprf2idu_rs2_data_f));
 
         SCR1_IALU_CMD_SUB_LTU:
             branch_taken_early =
-                (mprf2idu_rs1_data_i < mprf2idu_rs2_data_i);
+                (mprf2idu_rs1_data_f < mprf2idu_rs2_data_f);
 
         SCR1_IALU_CMD_SUB_GEU:
             branch_taken_early =
-                (mprf2idu_rs1_data_i >= mprf2idu_rs2_data_i);
+                (mprf2idu_rs1_data_f >= mprf2idu_rs2_data_f);
 
         default:
             branch_taken_early = 1'b0;

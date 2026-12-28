@@ -79,6 +79,15 @@ module scr1_pipe_exu (
     output  logic                               exu2mprf_w_req_o,           // MPRF write request
     output  logic [`SCR1_MPRF_AWIDTH-1:0]       exu2mprf_rd_addr_o,         // MPRF rd write address
     output  logic [`SCR1_XLEN-1:0]              exu2mprf_rd_data_o,         // MPRF rd write data
+`ifdef SCR1_IDU_IMM_FWD
+    // TASK-BPU-049_CONT02: narrow taps of the registered exu_queue for the IDU
+    // early branch comparison forwarding.  No wide WB data mux, no EXU operand
+    // mux.  Supported configuration: SCR1_CFG_RV32IMC_MAX without
+    // SCR1_MEM_STAGE_EN (write-gating semantics of exu2mprf_w_req_o).
+    output  logic                               exu2idu_immfwd_vd_o,
+    output  logic [`SCR1_MPRF_AWIDTH-1:0]       exu2idu_immfwd_rd_o,
+    output  logic [`SCR1_XLEN-1:0]              exu2idu_immfwd_val_o,
+`endif // SCR1_IDU_IMM_FWD
 
     // EXU <-> CSR read/write interface
     output  logic [SCR1_CSR_ADDR_WIDTH-1:0]     exu2csr_rw_addr_o,          // CSR read/write address
@@ -1615,6 +1624,25 @@ assign exu2mprf_w_req_o =
             : exu_rdy);
 
 `endif
+
+`ifdef SCR1_IDU_IMM_FWD
+// TASK-BPU-049_CONT02: forwarding taps for the IDU early branch comparison.
+// Validity gate is the ACTUAL MPRF write eligibility (exu2mprf_w_req_o):
+// queue valid, no live exception (exu_exc_req incl. LSU/CSR faults),
+// exu_rdy readiness, ~hdu2exu_no_commit_i debug hold.  Restricted to the IMM
+// class (rd_wb_sel == SCR1_RD_WB_IMM: LUI/C.LI/C.LUI, written value ==
+// registered exu_queue.imm) and rd != x0.  In the distance-0 cycle the MPRF
+// array still holds the old value (the write lands on the clock edge), so the
+// early comparator must use the value that is being written.
+// Combinational loop analysis: exu2mprf_w_req_o depends only on registered
+// state and on exu_rdy/csr_access_init (LSU/IALU/CSR internal), never on the
+// IDU decode or the early-branch outputs fed by this forwarding.
+assign exu2idu_immfwd_vd_o  = exu2mprf_w_req_o
+                            & (exu_queue.rd_wb_sel == SCR1_RD_WB_IMM)
+                            & (exu_queue.rd_addr != '0);
+assign exu2idu_immfwd_rd_o  = exu_queue.rd_addr[`SCR1_MPRF_AWIDTH-1:0];
+assign exu2idu_immfwd_val_o = exu_queue.imm;
+`endif // SCR1_IDU_IMM_FWD
 
 // assign exu2mprf_rd_addr_o = `SCR1_MPRF_AWIDTH'(exu_queue.rd_addr);
 
